@@ -1,0 +1,166 @@
+"""Integration checks use one transaction and roll back all fixture data."""
+import base64,hashlib,io,secrets,sys,unittest
+from pathlib import Path
+from contextlib import contextmanager
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from fastapi.testclient import TestClient
+from PIL import Image
+import main
+from database import database
+
+class RegistrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.context=database()
+        cls.conn,cls.cursor=cls.context.__enter__()
+        cls.original=main.database
+        cls.counter=0
+        @contextmanager
+        def transaction():
+            cls.counter+=1
+            name='test_save_'+str(cls.counter)
+            c=cls.conn.cursor(dictionary=True)
+            c.execute('SAVEPOINT '+name)
+            try:
+                yield cls.conn,c
+            except Exception:
+                c.execute('ROLLBACK TO SAVEPOINT '+name)
+                raise
+            finally:
+                c.close()
+        main.database=transaction
+        cls.client=TestClient(main.app)
+        cls.pin=str(800000000+secrets.randbelow(90000000))
+        cls.sn='TEST_'+secrets.token_hex(6)
+        cls.other='TEST_'+secrets.token_hex(6)
+        cls.data={'user_id':cls.pin,'registration_number':'TEST-'+cls.pin,'roll_number':'ROLL-'+cls.pin,'unique_id':'UNIQUE-'+cls.pin,'name':'Integration Student','department':'Integration Department','residence':'girls_hostel','person_type':'student','device_sn':cls.sn}
+        token=secrets.token_hex(20)
+        cls.cursor.execute("INSERT INTO admin_sessions VALUES(%s,UTC_TIMESTAMP()+INTERVAL 1 HOUR)",(hashlib.sha256(token.encode()).hexdigest(),))
+        cls.client.cookies.set('campus_session',token)
+        cls.client.headers['X-Campus-Request']='1'
+    @classmethod
+    def tearDownClass(cls):
+        main.database=cls.original
+        cls.conn.rollback()
+        cls.context.__exit__(None,None,None)
+    def test_complete_registration_flow(self):
+        c=self.client
+        self.assertEqual(TestClient(main.app).get('/api/users').status_code,401)
+        self.assertEqual(c.post('/api/users',json={**self.data,'user_id':'bad'}).status_code,422)
+        self.assertEqual(c.post('/api/users',json={**self.data,'email':'invalid'}).status_code,422)
+        self.assertEqual(c.post('/api/users',json={**self.data,'name':'Bad\tName'}).status_code,422)
+        self.assertEqual(c.get('/iclock/cdata',params={'SN':self.sn}).status_code,200)
+        photo=io.BytesIO()
+        Image.new('RGB',(20,20),'green').save(photo,format='PNG')
+        payload={**self.data,'photo':'data:image/png;base64,'+base64.b64encode(photo.getvalue()).decode()}
+        result=c.post('/api/users',json=payload)
+        self.assertEqual(result.status_code,201,result.text)
+        self.assertTrue(result.json()['unique_id'])
+        self.assertEqual(c.post('/api/users',json=payload).status_code,409)
+        self.assertEqual(c.post('/api/users',json={**payload,'user_id':str(int(self.pin)+1)}).status_code,409)
+        result=c.get('/api/users',params={'q':self.pin,'residence':'girls_hostel'})
+        self.assertEqual(result.json()['total'],1)
+        profile=c.get('/api/users/'+self.pin).json()
+        self.assertTrue(profile['photo'].startswith('data:image/jpeg'))
+        immutable=c.put('/api/users/'+self.pin,json={**self.data,'user_id':str(int(self.pin)+1)})
+        self.assertEqual(immutable.status_code,400)
+        enroll_url='/api/users/'+self.pin+'/enrollment'
+        requested=c.post(enroll_url,json={'finger_id':0})
+        self.assertEqual(requested.status_code,202,requested.text)
+        self.assertEqual(c.post(enroll_url,json={'finger_id':1}).status_code,409)
+        state=c.get(enroll_url).json()
+        self.assertIsNone(state['device']['last_poll_at'])
+        self.assertEqual(state['registration']['state'],'pending')
+        response=c.get('/iclock/getrequest',params={'SN':self.sn})
+        self.assertIn('PIN='+self.pin,response.text)
+        self.assertNotIn('ENROLL_FP',response.text)
+        self.assertIsNotNone(c.get(enroll_url).json()['device']['last_poll_at'])
+        self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.sn}).text,'OK')
+        command_id=response.text.split(':')[1]
+        c.post('/iclock/devicecmd',params={'SN':self.other},content='ID='+command_id+'&Return=0')
+        self.assertEqual(c.get('/api/users',params={'q':self.pin}).json()['items'][0]['sync_state'],'sent')
+        c.post('/iclock/devicecmd',params={'SN':self.sn},content='ID='+command_id+'&Return=0')
+        self.assertEqual(c.get('/api/users',params={'q':self.pin}).json()['items'][0]['sync_state'],'confirmed')
+        c.post('/iclock/cdata',params={'SN':self.sn,'table':'USERINFO'},content='USER PIN='+self.pin+'\tName=Device Name\tPri=0')
+        self.assertEqual(c.get('/api/users/'+self.pin).json()['name'],'Integration Student')
+        punch=self.pin+'\t2026-12-15 08:30:00\t0\t1'
+        for _ in range(2):
+            self.assertEqual(c.post('/iclock/cdata',params={'SN':self.sn,'table':'ATTLOG'},content=punch).status_code,200)
+        params={'start':'2026-12-15','end':'2026-12-15','user_id':self.pin}
+        self.assertEqual(c.get('/api/attendance',params=params).json()['total'],1)
+        self.assertEqual(c.put('/api/devices/'+self.sn+'/mode',json={'mode':'checkout'}).status_code,200)
+        self.assertEqual(c.post('/iclock/cdata',params={'SN':self.sn,'table':'ATTLOG'},content=self.pin+'\t2026-12-15 23:50:00\t0\t1').status_code,200)
+        self.assertEqual(c.put('/api/devices/'+self.sn+'/mode',json={'mode':'checkin'}).status_code,200)
+        self.assertEqual(c.post('/iclock/cdata',params={'SN':self.sn,'table':'ATTLOG'},content=self.pin+'\t2026-12-16 00:10:00\t0\t1').status_code,200)
+        records=c.get('/api/attendance',params=params).json()['items']
+        self.assertEqual([row['event'] for row in records],['Check-out','Check-in'])
+        summary=c.get('/api/presence',params=params).json()['items'][0]
+        self.assertEqual(summary['outside_time'],'00:20')
+        self.assertFalse(summary['unmatched_checkout'])
+        self.assertTrue(c.get('/api/presence',params={**params,'format':'xlsx'}).content.startswith(b'PK'))
+        self.assertIn('Check-in',c.get('/api/attendance',params={**params,'format':'csv'}).text)
+        self.assertTrue(c.get('/api/attendance',params={**params,'format':'xlsx'}).content.startswith(b'PK'))
+        self.assertEqual(c.get('/api/attendance',params={**params,'end':'2026-12-14'}).status_code,400)
+        issued=c.get('/iclock/getrequest',params={'SN':self.sn})
+        self.assertIn('ENROLL_FP',issued.text)
+        eid=issued.text.split(':')[1]
+        self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.sn}).text,'OK')
+        c.post('/iclock/devicecmd',params={'SN':self.sn},content='ID='+eid+'&Return=0')
+        self.assertEqual(c.get(enroll_url).json()['request']['state'],'awaiting_template')
+        query=c.get('/iclock/getrequest',params={'SN':self.sn})
+        self.assertIn('DATA QUERY FINGERTMP',query.text)
+        self.assertIn('FingerID=0',query.text)
+        query_id=query.text.split(':')[1]
+        c.post('/iclock/devicecmd',params={'SN':self.sn},content='ID='+query_id+'&Return=0')
+        template=base64.b64encode(b'SYNTHETIC-TEST-TEMPLATE-ONLY').decode()
+        payload='FP PIN='+self.pin+'\tFID=0\tSize='+str(len(template))+'\tValid=1\tTMP='+template
+        result=c.post('/iclock/cdata',params={'SN':self.sn,'table':'OPERLOG'},content=payload)
+        self.assertEqual(result.status_code,200,result.text)
+        state=c.get(enroll_url).json()
+        self.assertEqual(state['request']['state'],'template_saved')
+        self.assertNotIn(template,str(state))
+        self.cursor.execute('SELECT encrypted_template FROM fingerprint_templates WHERE user_id=%s',(self.pin,))
+        encrypted=self.cursor.fetchone()['encrypted_template']
+        self.assertNotIn(template.encode(),encrypted)
+        from cryptography.fernet import Fernet
+        import os
+        self.assertIn(template.encode(),Fernet(os.environ['BIOMETRIC_ENCRYPTION_KEY'].encode()).decrypt(encrypted))
+        self.assertEqual(c.post(enroll_url,json={'finger_id':0}).status_code,409)
+        upload=c.post(enroll_url+'/upload',json={'finger_id':0})
+        self.assertEqual(upload.status_code,202,upload.text)
+        query=c.get('/iclock/getrequest',params={'SN':self.sn})
+        self.assertIn('DATA QUERY FINGERTMP',query.text)
+        query_id=query.text.split(':')[1]
+        c.post('/iclock/devicecmd',params={'SN':self.sn},content='ID='+query_id+'&Return=0')
+        self.assertEqual(c.post(enroll_url,json={'finger_id':1}).status_code,202)
+        issued=c.get('/iclock/getrequest',params={'SN':self.sn})
+        eid=issued.text.split(':')[1]
+        c.post('/iclock/devicecmd',params={'SN':self.sn},content='ID='+eid+'&Return=-1002')
+        state=c.get(enroll_url).json()
+        self.assertEqual(state['request']['state'],'failed')
+        self.assertIn('not supported',state['request']['message'])
+        self.assertEqual(c.post(enroll_url,json={'finger_id':2}).status_code,202)
+        self.cursor.execute("UPDATE device_commands SET expires_at=UTC_TIMESTAMP()-INTERVAL 1 SECOND WHERE id=%s",(c.get(enroll_url).json()['request']['id'],))
+        self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.sn}).text,'OK')
+        self.assertEqual(c.get(enroll_url).json()['request']['state'],'expired')
+        self.assertEqual(c.put('/api/users/'+self.pin,json={**self.data,'active':False}).status_code,200)
+        self.assertEqual(c.get('/api/users/'+self.pin).json()['active'],0)
+        self.assertEqual(c.post('/api/users',json=self.data,headers={'X-Campus-Request':'0'}).status_code,403)
+        staff={
+            'name':'Integration Professor','person_type':'teaching',
+            'roll_number':'EMP-'+self.pin,'unique_id':'FAC-'+self.pin,
+            'department':'B.Tech - CSE (CYBER SECURITY)',
+            'designation':'Assistant Professor','active':True
+        }
+        created=c.post('/api/users',json=staff)
+        self.assertEqual(created.status_code,201,created.text)
+        self.assertTrue(created.json()['sims_id'].startswith('SIMS'))
+        self.assertTrue(created.json()['user_id'].isdigit())
+        self.assertEqual(len(created.json()['user_id']),9)
+        saved=c.get('/api/users/'+created.json()['user_id']).json()
+        self.assertIsNone(saved['registration_number'])
+        self.assertEqual(saved['designation'],'Assistant Professor')
+        self.assertEqual(c.put('/api/users/'+created.json()['user_id'],json=saved).status_code,200)
+
+if __name__=='__main__':
+    unittest.main(verbosity=2)

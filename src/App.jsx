@@ -1,0 +1,1856 @@
+import React, { useState, useEffect } from "react";
+import {
+  LayoutDashboard,
+  Users,
+  UserPlus,
+  Building2,
+  ClipboardList,
+  Fingerprint,
+  Settings,
+  LogOut,
+  Search,
+  ChevronRight,
+  ArrowUpRight,
+  Plus,
+  Upload,
+  Check,
+  GraduationCap,
+  Briefcase,
+  House,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  Download,
+  Menu,
+  X,
+  ShieldCheck,
+  ArrowLeft,
+  CalendarDays,
+} from "lucide-react";
+
+async function api(path, options = {}) {
+  const response = await fetch("/api" + path, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Campus-Request": "1",
+      ...options.headers,
+    },
+  });
+  let data = await response.json();
+  if (!response.ok)
+    throw new Error(
+      Array.isArray(data.detail)
+        ? data.detail
+            .map((x) => x.loc.slice(1).join(" ") + ": " + x.msg)
+            .join(" · ")
+        : data.detail || "Request failed",
+    );
+  return data;
+}
+const residenceNames = {
+  day_scholar: "Day scholar",
+  boys_hostel: "Boys hostel",
+  girls_hostel: "Girls hostel",
+};
+const typeNames = {
+  student: "Student",
+  teaching: "Teaching staff",
+  non_teaching: "Non-teaching staff",
+};
+const fingerOptions = [
+  { id: 0, name: "Left thumb", hand: "left" },
+  { id: 1, name: "Left index", hand: "left" },
+  { id: 2, name: "Left middle", hand: "left" },
+  { id: 3, name: "Left ring", hand: "left" },
+  { id: 4, name: "Left little", hand: "left" },
+  { id: 5, name: "Right thumb", hand: "right" },
+  { id: 6, name: "Right index", hand: "right" },
+  { id: 7, name: "Right middle", hand: "right" },
+  { id: 8, name: "Right ring", hand: "right" },
+  { id: 9, name: "Right little", hand: "right" },
+];
+const fingerName = (id) => fingerOptions.find((finger) => finger.id === id)?.name || `Finger ${id + 1}`;
+function FingerHandGraphic({ hand, selected, saved, disabled, onSelect }) {
+  const left = hand === "left";
+  const fingers = left ? fingerOptions.slice(0, 5) : fingerOptions.slice(5);
+  const fingerPaths = [
+    "M82 126C67 123 53 111 39 99C31 92 21 94 16 103C10 113 14 124 24 132L58 158C70 167 84 163 94 151Z",
+    "M82 111L71 43C69 29 76 20 87 19C98 18 105 26 106 39L112 109Z",
+    "M112 108L108 28C107 14 115 6 126 6C137 6 144 14 144 27L143 109Z",
+    "M143 110L145 38C145 26 152 18 162 19C172 20 178 28 177 40L174 113Z",
+    "M173 114L178 58C179 47 186 40 195 42C204 44 209 52 207 63L198 126Z",
+  ];
+  const nails = [
+    { cx: 45, cy: 108, rx: 9, ry: 5, r: -42 },
+    { cx: 87, cy: 31, rx: 8, ry: 4, r: -5 },
+    { cx: 126, cy: 17, rx: 8, ry: 4, r: 1 },
+    { cx: 161, cy: 30, rx: 8, ry: 4, r: 7 },
+    { cx: 193, cy: 54, rx: 7, ry: 4, r: 12 },
+  ];
+  return (
+    <div className={'hand-graphic ' + hand}>
+      <span className="finger-hand-title">{left ? "Left hand" : "Right hand"}</span>
+      <svg viewBox="0 0 260 205" role="img" aria-label={`${left ? "Left" : "Right"} hand finger selection`}>
+        <g transform={left ? undefined : "translate(260 0) scale(-1 1)"}>
+          <path className="palm" d="M72 109C80 95 94 91 108 98C121 103 137 103 151 98C167 93 184 101 195 115C207 131 208 151 198 166C187 183 167 190 140 190L106 190C83 189 64 179 56 164C48 149 54 132 72 109Z" />
+          <path className="palm-crease" d="M74 134C94 121 115 126 128 139M128 139C144 123 169 122 188 135M97 162C117 171 145 172 168 162" />
+          {fingerPaths.map((path, index) => {
+            const option = fingers[index];
+            const active = selected === option.id;
+            const isSaved = saved.includes(option.id);
+            return <g key={option.id} className={'finger-shape ' + (active ? 'active' : '') + (isSaved ? 'saved' : '') + (disabled || isSaved ? ' disabled' : '')} onClick={() => !disabled && !isSaved && onSelect(option.id)} role="button" tabIndex={disabled || isSaved ? -1 : 0} aria-label={`${option.name}, device finger ${option.id}`} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && !disabled && !isSaved) onSelect(option.id); }}>
+              <path d={path} />
+              <text x={index === 0 ? 43 : [88, 126, 161, 193][index - 1]} y={index === 0 ? 119 : [72, 70, 75, 91][index - 1]} textAnchor="middle">{option.id}</text>
+            </g>;
+          })}
+          {nails.map((nail, index) => <ellipse key={index} className="finger-nail" cx={nail.cx} cy={nail.cy} rx={nail.rx} ry={nail.ry} transform={`rotate(${nail.r} ${nail.cx} ${nail.cy})`} />)}
+        </g>
+        {selected !== null && <line className="finger-scan-line" x1="42" x2="218" y1="91" y2="91" />}
+      </svg>
+    </div>
+  );
+}
+const departments = [
+  "B.Tech - CIVIL ENGINEERING",
+  "B.Tech - COMPUTER SCIENCE AND ENGINEERING",
+  "B.Tech - CSE (ARTIFICIAL INTELLIGENCE AND DATA SCIENCE)",
+  "B.Tech - CSE (ARTIFICIAL INTELLIGENCE AND MACHINE LEARNING)",
+  "B.Tech - CSE (CYBER SECURITY)",
+  "B.Tech - ELECTRICAL AND ELECTRONICS ENGINEERING",
+  "B.Tech - ELECTRONICS AND COMMUNICATION ENGINEERING",
+  "B.Tech - INFORMATION TECHNOLOGY",
+  "B.Tech - MECHANICAL ENGINEERING",
+  "PG-MBA",
+];
+const empty = {
+  user_id: "",
+  registration_number: "",
+  name: "",
+  roll_number: "",
+  person_type: "student",
+  department: "",
+  designation: "",
+  mobile: "",
+  email: "",
+  gender: "",
+  joining_date: "",
+  card_number: "",
+  unique_id: "",
+  residence: "day_scholar",
+  active: true,
+  photo: null,
+  device_sn: "",
+};
+const today = () => new Date().toLocaleDateString("en-CA");
+const Icon = ({ icon: I, ...props }) => (
+  <I size={19} strokeWidth={1.7} {...props} />
+);
+export default function App() {
+  const [auth, setAuth] = useState(null),
+    [loading, setLoading] = useState(true),
+    [view, setView] = useState("register"),
+    [overview, setOverview] = useState({
+      stats: {},
+      departments: [],
+      devices: [],
+    }),
+    [notice, setNotice] = useState(""),
+    [error, setError] = useState(""),
+    [mobile, setMobile] = useState(false),
+    [editing, setEditing] = useState(null),
+    [revision, setRevision] = useState(0);
+  async function refresh() {
+    try {
+      setOverview(await api("/overview"));
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+  useEffect(() => {
+    api("/session")
+      .then(setAuth)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+  useEffect(() => {
+    if (auth) {
+      refresh();
+      const t = setInterval(refresh, 15000);
+      return () => clearInterval(t);
+    }
+  }, [auth, revision]);
+  useEffect(() => {
+    if (notice) {
+      const t = setTimeout(() => setNotice(""), 7000);
+      return () => clearTimeout(t);
+    }
+  }, [notice]);
+  const go = (page) => {
+    setView(page);
+    setMobile(false);
+    setError("");
+    if (page !== "register") setEditing(null);
+  };
+  async function edit(id) {
+    try {
+      setEditing(await api("/users/" + encodeURIComponent(id)));
+      setView("register");
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+  if (loading)
+    return (
+      <div className="loading">
+        <Fingerprint size={38} />
+        <p>Opening your campus workspace…</p>
+      </div>
+    );
+  if (!auth) return <Login onLogin={setAuth} />;
+  const nav = [
+    ["dashboard", "Overview", LayoutDashboard],
+    ["register", "Register user", UserPlus],
+    ["users", "User directory", Users],
+    ["departments", "Departments", Building2],
+    ["reports", "Attendance reports", ClipboardList],
+    ["devices", "Biometric devices", Fingerprint],
+  ];
+  return (
+    <div className="app">
+      <aside className={mobile ? "sidebar open" : "sidebar"}>
+        <div className="brand">
+          <span className="brand-icon">
+            <Fingerprint size={26} />
+          </span>
+          <div>
+            campus<span>ATTENDANCE MANAGER</span>
+          </div>
+        </div>
+        <div className="workspace">
+          <img src="/college-logo.png" alt="College logo" />
+          <div>
+            College workspace<small>Administration</small>
+          </div>
+          <ShieldCheck size={17} />
+        </div>
+        <p className="nav-label">WORKSPACE</p>
+        <nav>
+          {nav.map(([id, label, I]) => (
+            <button
+              key={id}
+              className={view === id ? "nav active" : "nav"}
+              onClick={() => go(id)}
+            >
+              <Icon icon={I} />
+              {label}
+              {view === id && <span className="nav-dot" />}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="phase">
+            <span className="pulse" /> Registration phase
+            <p>Build a complete campus directory, one profile at a time.</p>
+          </div>
+          <button className="nav" onClick={() => go("settings")}>
+            <Settings size={18} />
+            Attendance settings
+          </button>
+          <div className="admin-profile">
+            <div className="avatar dark">AD</div>
+            <div>
+              Administrator<small>Campus admin</small>
+            </div>
+            <button
+              className="icon-button"
+              aria-label="Sign out"
+              onClick={async () => {
+                try {
+                  await api("/logout", { method: "POST" });
+                  setAuth(null);
+                } catch (e) {
+                  setError(e.message);
+                }
+              }}
+            >
+              <LogOut size={18} />
+            </button>
+          </div>
+        </div>
+      </aside>
+      <div className="main-shell">
+        <header className="topbar">
+          <button
+            className="icon-button mobile-menu"
+            onClick={() => setMobile(!mobile)}
+            aria-label="Toggle navigation"
+          >
+            <Menu />
+          </button>
+          <span className="college-brand"><b>SIR C R REDDY COLLEGE OF ENGINEERING</b><small>Autonomous</small></span>
+          <div className="top-right">
+            <span className="admin-badge">
+              <ShieldCheck size={14} /> Admin workspace
+            </span>
+            <div className="avatar">AD</div>
+          </div>
+        </header>
+        <main>
+          {notice && (
+            <div role="status" className="toast">
+              <CheckCircle2 size={19} />
+              {notice}
+              <button onClick={() => setNotice("")} aria-label="Dismiss">
+                <X size={16} />
+              </button>
+            </div>
+          )}
+          {error && (
+            <div role="alert" className="error">
+              <AlertCircle size={18} />
+              {error}
+            </div>
+          )}
+          {view === "register" && (
+            <Registration
+              key={editing?.user_id || "new"}
+              editing={editing}
+              overview={overview}
+              onCancel={() => {
+                setEditing(null);
+                go("users");
+              }}
+              onSaved={() => {
+                setNotice(
+                  editing
+                    ? "Profile updated successfully."
+                    : "Profile saved. Open Enroll fingerprint in the directory to check device sync and request a scan.",
+                );
+                setEditing(null);
+                setRevision((r) => r + 1);
+                go("users");
+              }}
+            />
+          )}
+          {view === "users" && (
+            <Directory
+              overview={overview}
+              onEdit={edit}
+              onNew={() => {
+                setEditing(null);
+                go("register");
+              }}
+              revision={revision}
+            />
+          )}
+          {view === "dashboard" && (
+            <>
+              <PageTitle
+                eyebrow="YOUR CAMPUS AT A GLANCE"
+                title="A clearer view of your campus."
+                subtitle="Registration and identity management, all in one place."
+              />
+              <Stats stats={overview.stats} />
+              <div className="dashboard-grid">
+                <section className="panel welcome">
+                  <span className="tag">START WITH THE PEOPLE</span>
+                  <h2>
+                    Every attendance record
+                    <br />
+                    starts with a verified identity.
+                  </h2>
+                  <p>
+                    Create student and staff profiles, assign a department and
+                    connect each person to their biometric ID.
+                  </p>
+                  <button className="primary" onClick={() => go("register")}>
+                    <Plus size={17} />
+                    Register a user
+                  </button>
+                </section>
+                <section className="panel">
+                  <h3>Registration checklist</h3>
+                  {[
+                    "Create a complete user profile",
+                    "Select the connected biometric device",
+                    "Enroll the fingerprint on the device",
+                    "Verify the first attendance punch",
+                  ].map((x, i) => (
+                    <div className="checklist" key={x}>
+                      <span>{i + 1}</span>
+                      {x}
+                    </div>
+                  ))}
+                </section>
+              </div>
+              {overview.stats.unmatched > 0 && (
+                <div className="info">
+                  <AlertCircle size={20} />
+                  <div>
+                    <b>
+                      {overview.stats.unmatched} unregistered biometric IDs have
+                      attendance records
+                    </b>
+                    <p>
+                      Open attendance reports to identify them. Register each
+                      person using the same biometric ID to connect their
+                      history.
+                    </p>
+                    <button
+                      className="text-button"
+                      onClick={() => go("reports")}
+                    >
+                      Review attendance <ArrowUpRight size={15} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+          {view === "departments" && (
+            <>
+              <PageTitle
+                eyebrow="CAMPUS ORGANIZATION"
+                title="Departments"
+                subtitle="Departments are created when you assign them to a user."
+              />
+              <div className="department-grid">
+                {overview.departments.map((d) => (
+                  <section className="panel" key={d.department}>
+                    <div className="round-icon">
+                      <Building2 />
+                    </div>
+                    <h3>{d.department}</h3>
+                    <p>
+                      {d.total} registered {d.total === 1 ? "user" : "users"}
+                    </p>
+                    <button className="text-button" onClick={() => go("users")}>
+                      Open user directory <ArrowUpRight size={16} />
+                    </button>
+                  </section>
+                ))}
+              </div>
+              {!overview.departments.length && (
+                <Empty
+                  icon={Building2}
+                  title="Your departments will appear here"
+                  text="Register the first user and enter their department to get started."
+                  action={() => go("register")}
+                  actionText="Register a user"
+                />
+              )}
+            </>
+          )}
+          {view === "reports" && <Reports overview={overview} />}
+          {view === "devices" && (
+            <>
+              <PageTitle
+                eyebrow="BIOMETRIC CONNECTION"
+                title="Biometric devices"
+                subtitle="Check when each machine last requested commands from the server."
+              />
+              <div className="department-grid">
+                {overview.devices.map((d) => (
+                  <section className="panel" key={d.serial}>
+                    <div className="round-icon">
+                      <Fingerprint />
+                    </div>
+                    <h3>{d.serial}</h3>
+                    <PollingStatus device={d} />
+                    <label className="device-mode-label">Punch role
+                      <select value={d.attendance_mode || "device_status"} onChange={async (e) => {
+                        try { await api("/devices/" + encodeURIComponent(d.serial) + "/mode", {method:"PUT", body:JSON.stringify({mode:e.target.value})}); await refresh(); setNotice("Device punch role updated"); }
+                        catch (error) { setError(error.message); }
+                      }}>
+                        <option value="device_status">Use device status code</option>
+                        <option value="checkin">Check-in only</option>
+                        <option value="checkout">Check-out only</option>
+                      </select>
+                    </label>
+                    <p className="device-mode-note">This labels new punches in reports. The scanner still decides whether a fingerprint matches.</p>
+                    <p>Last contact</p>
+                    <p>{new Date(d.last_seen).toLocaleString()}</p>
+                  </section>
+                ))}
+              </div>
+              <DeviceRegistration onSaved={refresh} onNotice={setNotice} onError={setError} />
+              {!overview.devices.length && (
+                <Empty
+                  icon={Fingerprint}
+                  title="Waiting for your biometric device"
+                  text="Once the device connects to this backend, you can select it during registration. Existing attendance remains available."
+                />
+              )}
+              <div className="info">
+                <ShieldCheck />
+                <div>
+                  <b>Registration is confirmed by the device</b>
+                  <p>
+                    Pending means queued, sent means awaiting acknowledgment,
+                    and confirmed means the device accepted the user details.
+                    Use Enroll fingerprint in the user directory to request a
+                    scan on a compatible device.
+                  </p>
+                </div>
+              </div>
+            </>
+          )}
+          {view === "settings" && (
+            <>
+              <PageTitle
+                eyebrow="NEXT PHASE"
+                title="Attendance rules"
+                subtitle="College and hostel schedules will be configured separately."
+              />
+              <section className="panel settings-panel">
+                <CalendarDays size={40} />
+                <h2>Let's get the directory ready first.</h2>
+                <p>
+                  Starting time, closing time, hostel curfews, grace periods,
+                  holidays and absence rules are awaiting configuration. Raw
+                  check-in, check-out, break and overtime records can already be
+                  viewed and exported.
+                </p>
+                <span className="badge amber">Timing rules not configured</span>
+              </section>
+            </>
+          )}
+          <footer>SIR C R REDDY COLLEGE OF ENGINEERING · Autonomous <span>Developed by CSE-Cyber Security · sircrrcoestd.in</span></footer>
+        </main>
+      </div>
+    </div>
+  );
+}
+function DeviceRegistration({ onSaved, onNotice, onError }) {
+  const [serial, setSerial] = useState("");
+  const [mode, setMode] = useState("device_status");
+  const [busy, setBusy] = useState(false);
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await api("/devices", { method: "POST", body: JSON.stringify({ serial: serial.trim(), mode }) });
+      setSerial("");
+      setMode("device_status");
+      onNotice("Device added. It will show live status after its first connection.");
+      await onSaved();
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="panel device-add-panel">
+      <div>
+        <p className="eyebrow">ADD DEVICE</p>
+        <h3>Connect another biometric machine</h3>
+        <p className="device-mode-note">Enter the device serial exactly as shown on the machine. The device must point to this server before it can receive commands.</p>
+      </div>
+      <form className="device-add-form" onSubmit={submit}>
+        <label>Device serial<input required pattern="[A-Za-z0-9_-]+" maxLength={50} value={serial} onChange={(e) => setSerial(e.target.value)} placeholder="e.g. CJOU201260055" /></label>
+        <label>Punch role<select value={mode} onChange={(e) => setMode(e.target.value)}>
+          <option value="device_status">Use device status code</option>
+          <option value="checkin">Check-in only</option>
+          <option value="checkout">Check-out only</option>
+        </select></label>
+        <button className="primary" disabled={busy}>{busy ? "Adding…" : "Add device"}</button>
+      </form>
+    </section>
+  );
+}
+function PageTitle({ eyebrow, title, subtitle, children }) {
+  return (
+    <div className="page-title">
+      <div>
+        <p className="eyebrow">{eyebrow}</p>
+        <h1>{title}</h1>
+        <p className="subtitle">{subtitle}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+function Stats({ stats }) {
+  return (
+    <div className="stats">
+      {[
+        ["Total registered", stats.total, Users],
+        ["Students", stats.students, GraduationCap],
+        ["Hostel residents", stats.hostel, House],
+        ["Active profiles", stats.active, CheckCircle2],
+      ].map(([label, value, I]) => (
+        <div className="stat" key={label}>
+          <span>
+            {label}
+            <Icon icon={I} />
+          </span>
+          <strong>{Number(value || 0).toLocaleString()}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+function Empty({ icon: I, title, text, action, actionText }) {
+  return (
+    <div className="empty panel">
+      <span className="empty-icon">
+        <I size={30} />
+      </span>
+      <h3>{title}</h3>
+      <p>{text}</p>
+      {action && (
+        <button className="primary" onClick={action}>
+          <Plus size={16} />
+          {actionText}
+        </button>
+      )}
+    </div>
+  );
+}
+function Login({ onLogin }) {
+  const [username, setUsername] = useState("admin"),
+    [password, setPassword] = useState(""),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  return (
+    <div className="login-page">
+      <div className="login-story">
+        <div className="brand">
+          <Fingerprint size={34} />
+          <div>
+            campus<span>ATTENDANCE MANAGER</span>
+          </div>
+        </div>
+        <div>
+          <span className="tag">YOUR PEOPLE. ONE WORKSPACE.</span>
+          <h1>
+            A connected campus
+            <br />
+            begins here.
+          </h1>
+          <p>
+            Thoughtful registration. Clear identities.
+            <br />
+            Attendance you can follow.
+          </p>
+        </div>
+        <small>College administration · Student & staff management</small>
+      </div>
+      <div className="login-form">
+        <img src="/college-logo.png" alt="College logo" />
+        <p className="eyebrow">ADMINISTRATOR ACCESS</p>
+        <h1>Welcome back.</h1>
+        <p className="subtitle">Sign in to your campus workspace.</p>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true);
+            setError("");
+            try {
+              onLogin(
+                await api("/login", {
+                  method: "POST",
+                  body: JSON.stringify({ username, password }),
+                }),
+              );
+            } catch (e) {
+              setError(e.message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <label>
+            Username
+            <input
+              autoComplete="username"
+              required
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </label>
+          <label>
+            Password
+            <input
+              autoComplete="current-password"
+              required
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </label>
+          {error && (
+            <div className="error" role="alert">
+              {error}
+            </div>
+          )}
+          <button className="primary" disabled={busy}>
+            {busy ? "Signing in…" : "Sign in to workspace"}
+            <ArrowUpRight size={18} />
+          </button>
+        </form>
+        <p className="login-note">
+          <ShieldCheck size={15} /> Authorized administrators only
+        </p>
+      </div>
+    </div>
+  );
+}
+function Registration({ editing, overview, onSaved, onCancel }) {
+  const [data, setData] = useState({
+      ...empty,
+      ...editing,
+      active: editing ? !!editing.active : true,
+    }),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const set = (key, value) => setData((d) => ({ ...d, [key]: value }));
+  const field = (key, label, props = {}) => (
+    <label>
+      {label}
+      {props.required && <em> *</em>}
+      <input
+        value={data[key] || ""}
+        onChange={(e) => set(key, e.target.value)}
+        {...props}
+      />
+    </label>
+  );
+  const requiredFields = data.person_type === "student"
+    ? ["name", "registration_number", "roll_number", "department", "unique_id"]
+    : ["name", "roll_number", "department", "designation", "unique_id"];
+  const completed = requiredFields.filter((k) => data[k]).length;
+  async function photo(file) {
+    if (!file) return;
+    if (
+      !["image/jpeg", "image/png"].includes(file.type) ||
+      file.size > 2000000
+    ) {
+      setError("Choose a JPG or PNG photo smaller than 2 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      set("photo", reader.result);
+      setError("");
+    };
+    reader.readAsDataURL(file);
+  }
+  return (
+    <>
+      <PageTitle
+        eyebrow="REGISTRATION & IDENTITY"
+        title={
+          editing ? "Edit user profile" : "A new face. A complete profile."
+        }
+        subtitle="Register students and staff with the details that keep your campus connected."
+      >
+        <button className="secondary" type="button" onClick={onCancel}>
+          <Users size={17} />
+          View directory
+        </button>
+      </PageTitle>
+      <div className="registration-layout">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true);
+            setError("");
+            try {
+              await api("/users" + (editing ? "/" + editing.user_id : ""), {
+                method: editing ? "PUT" : "POST",
+                body: JSON.stringify({
+                  ...data,
+                  joining_date: data.joining_date || null,
+                  device_sn: data.device_sn || null,
+                }),
+              });
+              onSaved();
+            } catch (e) {
+              setError(e.message);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <section className="panel account-type">
+            <div>
+              <h3>Who are you registering?</h3>
+              <p>Choose a profile type to get started.</p>
+            </div>
+            <div className="type-options">
+              {Object.entries(typeNames).map(([value, label]) => (
+                <button
+                  type="button"
+                  key={value}
+                  onClick={() => set("person_type", value)}
+                  className={
+                    data.person_type === value
+                      ? "type-option selected"
+                      : "type-option"
+                  }
+                >
+                  <Icon
+                    icon={value === "student" ? GraduationCap : Briefcase}
+                  />
+                  {label}
+                  <span className="radio">
+                    {data.person_type === value && <span />}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+          <section className="panel form-panel">
+            <Section
+              number="01"
+              title="Personal information"
+              text="The essentials that help identify this person."
+            />
+            <div className="photo-row">
+              <div className="photo-preview">
+                {data.photo ? (
+                  <img src={data.photo} alt="Profile preview" />
+                ) : (
+                  <Users size={30} />
+                )}
+              </div>
+              <div>
+                <b>Profile photo (optional)</b>
+                <p>A clear, front-facing photo. JPG or PNG, up to 2 MB.</p>
+                <label className="upload-button">
+                  <Upload size={14} />
+                  Upload photo
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    onChange={(e) => photo(e.target.files[0])}
+                  />
+                </label>
+                {data.photo && (
+                  <button
+                    className="text-button remove-photo"
+                    type="button"
+                    onClick={() => set("photo", null)}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="form-grid">
+              {field("name", "Full name", {
+                required: true,
+                placeholder: "Enter full name",
+                maxLength: 100,
+              })}
+              <label>
+                Gender
+                <select
+                  value={data.gender || ""}
+                  onChange={(e) => set("gender", e.target.value)}
+                >
+                  <option value="">Select gender</option>
+                  {["Female", "Male", "Other", "Prefer not to say"].map((x) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+              {field("email", "Email address", {
+                type: "email",
+                placeholder: "name@example.com",
+              })}
+              {field("mobile", "Mobile number", {
+                type: "tel",
+                placeholder: "+91",
+                maxLength: 20,
+              })}
+            </div>
+          </section>
+          <section className="panel form-panel">
+            <Section
+              number="02"
+              title={
+                data.person_type === "student"
+                  ? "Academic details"
+                  : "Employment details"
+              }
+              text="Connect this profile to the right department and records."
+            />
+            <div className="form-grid">
+              {data.person_type === "student" && field("registration_number", "Registration number", {
+                required: true,
+                placeholder: "23B81A4626",
+                maxLength: 80,
+              })}
+              {field(
+                "roll_number",
+                data.person_type === "student" ? "Roll number" : "Employee ID",
+                {
+                  required: true,
+                  placeholder:
+                    data.person_type === "student"
+                      ? "23B81A4626"
+                      : "Enter employee ID",
+                  maxLength: 80,
+                },
+              )}
+              <label>Department <em>*</em><select required value={data.department || ""} onChange={(e) => set("department", e.target.value)}>
+                <option value="">Select department</option>
+                {[...new Set([...departments, ...overview.departments.map((d) => d.department), data.department].filter(Boolean))].map((name) => <option key={name} value={name}>{name}</option>)}
+              </select></label>
+              {data.person_type !== "student" && field("designation", "Designation / role", {
+                required: true,
+                placeholder: "Professor, Assistant Professor or other role",
+                maxLength: 100,
+              })}
+              {field("joining_date", "Joining date", { type: "date" })}
+              {field("unique_id", "Unique ID", { required: true, placeholder: "2023ENG111110026", maxLength: 36 })}
+            </div>
+          </section>
+          {data.person_type === "student" && <section className="panel form-panel">
+            <Section
+              number="03"
+              title="Residence type"
+              text="Choose the student's residence."
+            />
+            <label className="standalone-label">Residence type</label>
+            <div className="residence-options">
+              {Object.entries(residenceNames).map(([value, label]) => (
+                <button
+                  type="button"
+                  key={value}
+                  onClick={() => set("residence", value)}
+                  className={
+                    data.residence === value
+                      ? "residence selected"
+                      : "residence"
+                  }
+                >
+                  <House size={18} />
+                  {label}
+                  {data.residence === value && <Check size={15} />}
+                </button>
+              ))}
+            </div>
+          </section>}
+          <section className="panel form-panel">
+            <Section number={data.person_type === "student" ? "04" : "03"} title="Biometric identity" text="The website ID and numeric device PIN are assigned when you save." />
+            <div className="form-grid">
+              <label>SIMS website ID<input disabled value={data.sims_id || "Generated on registration"} /></label>
+              <label>Numeric device PIN<input disabled value={data.user_id || "Generated on registration"} /></label>
+              <label>
+                Biometric device
+                <select
+                  value={data.device_sn || ""}
+                  onChange={(e) => set("device_sn", e.target.value)}
+                >
+                  <option value="">Save profile without device sync</option>
+                  {overview.devices.map((d) => (
+                    <option key={d.serial} value={d.serial}>
+                      {d.serial}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Profile status
+                <select
+                  value={data.active ? "active" : "inactive"}
+                  onChange={(e) => set("active", e.target.value === "active")}
+                >
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </select>
+              </label>
+            </div>
+            <div className="field-note">
+              <Fingerprint size={17} />
+              <span>
+                The numeric PIN is sent to the selected device. Existing device users must be matched separately before registering a new profile.
+              </span>
+            </div>
+            {!data.active && (
+              <p className="warning-text">
+                Inactive status applies to the campus profile. Device access
+                must be disabled on the physical machine.
+              </p>
+            )}
+          </section>
+          {error && (
+            <div className="error" role="alert">
+              <AlertCircle size={18} />
+              {error}
+            </div>
+          )}
+          <div className="form-actions">
+            <span>
+              <ShieldCheck size={15} /> Admin-managed registration
+            </span>
+            <button type="button" className="secondary" onClick={onCancel}>
+              Cancel
+            </button>
+            <button className="primary" disabled={busy}>
+              <UserPlus size={17} />
+              {busy ? "Saving…" : editing ? "Save changes" : "Register user"}
+            </button>
+          </div>
+        </form>
+        <aside className="registration-aside">
+          <section className="identity-card">
+            <div className="identity-heading">
+              <span>PROFILE PREVIEW</span>
+              <Fingerprint size={22} />
+            </div>
+            <div className="preview-person">
+              {data.photo ? (
+                <img src={data.photo} alt="Profile" />
+              ) : (
+                <div className="preview-avatar">
+                  <GraduationCap size={32} />
+                </div>
+              )}
+              <h3>{data.name || "Your new campus member"}</h3>
+              <p>{data.roll_number || "Roll number / Employee ID"}</p>
+              <span className="preview-type">
+                {typeNames[data.person_type]}
+              </span>
+            </div>
+            <div className="preview-details">
+              <div>
+                <span>Department</span>
+                <b>{data.department || "Not assigned"}</b>
+              </div>
+              <div>
+                <span>{data.person_type === "student" ? "Residence" : "Role"}</span>
+                <b>{data.person_type === "student" ? residenceNames[data.residence] : data.designation || "Not assigned"}</b>
+              </div>
+              <div>
+                <span>SIMS ID</span>
+                <b>{data.sims_id || "Assigned on save"}</b>
+              </div>
+              <div>
+                <span>Status</span>
+                <b className="preview-status">
+                  <i />
+                  {data.active ? "Active" : "Inactive"}
+                </b>
+              </div>
+            </div>
+            <div className="identity-footer">
+              <ShieldCheck size={14} />
+              Campus identity record
+            </div>
+          </section>
+          <section className="panel completion">
+            <div>
+              <b>Profile essentials</b>
+              <span>{completed}/{requiredFields.length}</span>
+            </div>
+            <div className="progress-track">
+              <div style={{ width: (completed / requiredFields.length) * 100 + "%" }} />
+            </div>
+            <p>Complete the required fields to register this user.</p>
+          </section>
+          <section className="next-steps">
+            <h4>WHAT HAPPENS NEXT?</h4>
+            <div>
+              <span>1</span>
+              <p>
+                <b>Save the profile</b>Details are stored in your campus
+                directory.
+              </p>
+            </div>
+            <div>
+              <span>2</span>
+              <p>
+                <b>Sync with the device</b>Select a device to queue their numeric PIN and name.
+              </p>
+            </div>
+            <div>
+              <span>3</span>
+              <p>
+                <b>Enroll their fingerprint</b>Click Enroll fingerprint in the
+                directory, then ask the person to place their finger on the
+                sensor.
+              </p>
+            </div>
+          </section>
+          <p className="aside-note">
+            <ShieldCheck size={16} />Enter the unique ID yourself. The SIMS ID and numeric device PIN are generated on save.
+          </p>
+        </aside>
+      </div>
+    </>
+  );
+}
+function Section({ number, title, text }) {
+  return (
+    <div className="section-heading">
+      <span>{number}</span>
+      <div>
+        <h3>{title}</h3>
+        <p>{text}</p>
+      </div>
+    </div>
+  );
+}
+function Directory({ overview, onEdit, onNew, revision }) {
+  const [enrolling, setEnrolling] = useState(null);
+  const [filters, setFilters] = useState({
+      q: "",
+      department: "",
+      residence: "",
+      person_type: "",
+      active: "",
+    }),
+    [page, setPage] = useState(1),
+    [result, setResult] = useState({ items: [], total: 0 }),
+    [error, setError] = useState(""),
+    [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    let t;
+    const load = () => {
+      api("/users?" + new URLSearchParams({ ...filters, page }))
+        .then((r) => {
+          if (!cancelled) {
+            setResult(r);
+            if (
+              r.items.some((row) =>
+                ["pending", "sent"].includes(row.sync_state),
+              )
+            )
+              t = setTimeout(load, 5000);
+            setError("");
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) setError(e.message);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    };
+    t = setTimeout(load, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [filters, page, revision]);
+  function change(k, v) {
+    setFilters((f) => ({ ...f, [k]: v }));
+    setPage(1);
+  }
+  return (
+    <>
+      <PageTitle
+        eyebrow="PEOPLE & PROFILES"
+        title="Your campus directory"
+        subtitle="Find the right person. Keep every identity connected."
+      >
+        <button className="primary" onClick={onNew}>
+          <Plus size={17} />
+          Register user
+        </button>
+      </PageTitle>
+      <Stats stats={overview.stats} />
+      <section className="panel directory">
+        <div className="directory-heading">
+          <h3>
+            All users <span className="count">{result.total}</span>
+          </h3>
+          <span>Students & staff</span>
+        </div>
+        <div className="filters">
+          <div className="search-input">
+            <Search size={17} />
+            <input
+              aria-label="Search users"
+              placeholder="Search name, roll number or ID…"
+              value={filters.q}
+              onChange={(e) => change("q", e.target.value)}
+            />
+          </div>
+          <select
+            aria-label="Filter by department"
+            value={filters.department}
+            onChange={(e) => change("department", e.target.value)}
+          >
+            <option value="">All departments</option>
+            {overview.departments.map((d) => (
+              <option key={d.department}>{d.department}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter by residence"
+            value={filters.residence}
+            onChange={(e) => change("residence", e.target.value)}
+          >
+            <option value="">All residences</option>
+            {Object.entries(residenceNames).map(([k, v]) => (
+              <option value={k} key={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter by user type"
+            value={filters.person_type}
+            onChange={(e) => change("person_type", e.target.value)}
+          >
+            <option value="">All types</option>
+            {Object.entries(typeNames).map(([k, v]) => (
+              <option value={k} key={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter by status"
+            value={filters.active}
+            onChange={(e) => change("active", e.target.value)}
+          >
+            <option value="">All statuses</option>
+            <option value="1">Active</option>
+            <option value="0">Inactive</option>
+          </select>
+        </div>
+        {error && <div className="error">{error}</div>}
+        {loading ? (
+          <div className="table-loading">Loading profiles…</div>
+        ) : result.items.length ? (
+          <>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name / roll number</th>
+                    <th>Department</th>
+                    <th>Residence / role</th>
+                    <th>SIMS ID / device PIN</th>
+                    <th>Status</th>
+                    <th>Device sync</th>
+                    <th>Fingerprint</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.items.map((r) => (
+                    <tr key={r.id}>
+                      <td>
+                        <div className="person-cell">
+                          <span className="avatar">
+                            {(r.name || "?").slice(0, 2).toUpperCase()}
+                          </span>
+                          <div>
+                            <b>{r.name || "Incomplete profile"}</b>
+                            <small>
+                              {r.roll_number || "Roll number needed"} ·{" "}
+                              {typeNames[r.person_type]}
+                            </small>
+                          </div>
+                        </div>
+                      </td>
+                      <td>{r.department || "Unassigned"}</td>
+                      <td>{r.person_type === "student" ? residenceNames[r.residence] : (r.designation || typeNames[r.person_type])}</td>
+                      <td className="mono"><b>{r.sims_id || "—"}</b><small>{r.user_id}</small></td>
+                      <td>
+                        <span
+                          className={
+                            "badge " + (r.active ? "green" : "neutral")
+                          }
+                        >
+                          {r.active ? "Active" : "Inactive"}
+                        </span>
+                      </td>
+                      <td>
+                        <span
+                          className={
+                            "badge " +
+                            (r.sync_state === "confirmed"
+                              ? "green"
+                              : r.sync_state === "failed"
+                                ? "red"
+                                : "neutral")
+                          }
+                        >
+                          {r.sync_state || "Not requested"}
+                        </span>
+                      </td>
+                      <td>
+                        <button
+                          className="text-button"
+                          onClick={() => setEnrolling(r)}
+                        >
+                          <Fingerprint size={15} />
+                          Enroll fingerprint
+                        </button>
+                      </td>
+                      <td>
+                        <button
+                          className="text-button"
+                          onClick={() => onEdit(r.user_id)}
+                        >
+                          Edit <ChevronRight size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="pagination">
+              <span>
+                Showing {(page - 1) * 20 + 1}–
+                {Math.min(page * 20, result.total)} of {result.total} users
+              </span>
+              <button
+                disabled={page === 1}
+                onClick={() => setPage((p) => p - 1)}
+              >
+                Previous
+              </button>
+              <button
+                disabled={page * 20 >= result.total}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </>
+        ) : (
+          <Empty
+            icon={Users}
+            title={
+              Object.values(filters).some(Boolean)
+                ? "No matching profiles"
+                : "Your campus directory starts here"
+            }
+            text={
+              Object.values(filters).some(Boolean)
+                ? "Try another search or clear the filters."
+                : "Register your first student to connect their identity and attendance."
+            }
+            action={onNew}
+            actionText="Register a user"
+          />
+        )}
+      </section>
+      {enrolling && (
+        <EnrollmentDialog user={enrolling} onClose={() => setEnrolling(null)} />
+      )}
+    </>
+  );
+}
+function Reports({ overview }) {
+  const [reportType, setReportType] = useState("presence");
+  const [filters, setFilters] = useState({
+      start: today(),
+      end: today(),
+      department: "",
+      residence: "",
+      user_id: "",
+    }),
+    [result, setResult] = useState(null),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false),
+    [exporting, setExporting] = useState(false),
+    [period, setPeriod] = useState("daily");
+  const change = (k, v) => {
+    setFilters((f) => ({ ...f, [k]: v }));
+    setResult(null);
+  };
+  async function load() {
+    setBusy(true);
+    setError("");
+    try {
+      setResult(await api("/" + reportType + "?" + new URLSearchParams(filters)));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function download(format) {
+    setExporting(true);
+    setError("");
+    try {
+      const r = await fetch(
+        "/api/" + reportType + "?" + new URLSearchParams({ ...filters, format }),
+      );
+      if (!r.ok) {
+        const d = await r.json();
+        throw new Error(d.detail || "Export failed");
+      }
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = reportType + "-" + filters.start + "." + format;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setExporting(false);
+    }
+  }
+  return (
+    <>
+      <PageTitle
+        eyebrow="ATTENDANCE & HISTORY"
+        title="Every punch, in one place."
+        subtitle="View daily and monthly records by department, residence or individual."
+      />
+      <div className="info subtle">
+        <CalendarDays size={20} />
+        <div>
+          <b>Attendance events are ready to review</b>
+          <p>
+            Late arrivals and absences will be calculated after college and
+            hostel timing rules are configured. Event names use the standard
+            device status codes and should be verified on your machine.
+          </p>
+        </div>
+      </div>
+      <section className="panel reports-filter">
+        <div className="tabs">
+          <button className={reportType === "presence" ? "selected" : ""} onClick={() => {setReportType("presence"); setResult(null);}}>Daily summary</button>
+          <button className={reportType === "attendance" ? "selected" : ""} onClick={() => {setReportType("attendance"); setResult(null);}}>Individual punches</button>
+        </div>
+        <div className="tabs">
+          {["daily", "monthly", "custom"].map((p) => (
+            <button
+              className={period === p ? "selected" : ""}
+              key={p}
+              onClick={() => {
+                setPeriod(p);
+                setResult(null);
+                if (p === "daily")
+                  setFilters((f) => ({ ...f, start: today(), end: today() }));
+                if (p === "monthly") {
+                  const d = new Date();
+                  setFilters((f) => ({
+                    ...f,
+                    start: new Date(
+                      d.getFullYear(),
+                      d.getMonth(),
+                      1,
+                    ).toLocaleDateString("en-CA"),
+                    end: new Date(
+                      d.getFullYear(),
+                      d.getMonth() + 1,
+                      0,
+                    ).toLocaleDateString("en-CA"),
+                  }));
+                }
+              }}
+            >
+              {p[0].toUpperCase() + p.slice(1)}
+            </button>
+          ))}
+        </div>
+        <div className="report-fields">
+          <label>
+            From
+            <input
+              type="date"
+              value={filters.start}
+              onChange={(e) => change("start", e.target.value)}
+            />
+          </label>
+          <label>
+            To
+            <input
+              type="date"
+              value={filters.end}
+              onChange={(e) => change("end", e.target.value)}
+            />
+          </label>
+          <label>
+            Department
+            <select
+              value={filters.department}
+              onChange={(e) => change("department", e.target.value)}
+            >
+              <option value="">All departments</option>
+              {overview.departments.map((d) => (
+                <option key={d.department}>{d.department}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Residence
+            <select
+              value={filters.residence}
+              onChange={(e) => change("residence", e.target.value)}
+            >
+              <option value="">All residences</option>
+              {Object.entries(residenceNames).map(([k, v]) => (
+                <option value={k} key={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Biometric ID
+            <input
+              placeholder="All users"
+              value={filters.user_id}
+              onChange={(e) => change("user_id", e.target.value)}
+            />
+          </label>
+        </div>
+        <button className="primary" disabled={busy} onClick={load}>
+          <Search size={16} />
+          {busy ? "Loading…" : "View attendance"}
+        </button>
+      </section>
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
+      {result && (
+        <section className="panel directory">
+          <div className="directory-heading">
+            <div>
+              <h3>
+                {reportType === "presence" ? "Daily attendance" : "Attendance records"} <span className="count">{result.total}</span>
+              </h3>
+              <p>
+                {filters.start} to {filters.end}
+              </p>
+            </div>
+            <div className="export-actions">
+              <button
+                disabled={exporting}
+                className="secondary"
+                onClick={() => download("csv")}
+              >
+                <Download size={16} />
+                CSV
+              </button>
+              <button
+                disabled={exporting}
+                className="secondary"
+                onClick={() => download("xlsx")}
+              >
+                <Download size={16} />
+                Excel
+              </button>
+              <button className="secondary" onClick={() => window.print()}>
+                Print / PDF
+              </button>
+            </div>
+          </div>
+          {result.total > 1000 && (
+            <p className="warning-text">
+              Showing the latest 1,000 punches. Download CSV or Excel for the
+              full selected range. Print includes the visible rows.
+            </p>
+          )}
+          {result.items.length ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Biometric ID</th>
+                    <th>Department</th>
+                    {reportType === "presence" ? <><th>Date</th><th>Check-in</th><th>Check-out</th><th>Outside time</th></> : <><th>Date & time</th><th>Event / code</th><th>Device</th></>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.items.map((r, i) => (
+                    <tr key={i}>
+                      <td>
+                        <b>{r.name}</b>
+                        <small>
+                          {r.roll_number || "No linked roll number"}
+                        </small>
+                      </td>
+                      <td className="mono">{r.user_id}</td>
+                      <td>{r.department || "Unassigned"}</td>
+                      {reportType === "presence" ? <>
+                        <td>{r.date}</td>
+                        <td>{r.check_in ? r.check_in.replace("T", " ") : "—"}</td>
+                        <td>{r.check_out ? r.check_out.replace("T", " ") : "—"}</td>
+                        <td>{r.outside_time}{r.unmatched_checkout ? " · awaiting return" : ""}</td>
+                      </> : <>
+                        <td>{r.punch_time.replace("T", " ")}</td>
+                        <td><span className="badge neutral">{r.event} · {r.status}</span></td>
+                        <td className="mono">{r.device_sn}</td>
+                      </>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty
+              icon={ClipboardList}
+              title="No punches in this period"
+              text="Choose another date range or adjust the filters."
+            />
+          )}
+          <p className="report-credit">Last report by sircrrcoestd.in · Developed by CSE-Cyber Security</p>
+        </section>
+      )}
+    </>
+  );
+}
+
+function PollingStatus({ device }) {
+  const recent = device?.poll_age != null && device.poll_age <= 90;
+  return (
+    <div className="poll-info">
+      <span className={"badge " + (recent ? "green" : "amber")}>
+        {recent ? "Checking for commands" : "No recent command checks"}
+      </span>
+      <p>
+        {device?.last_poll_at
+          ? "Last check " + new Date(device.last_poll_at).toLocaleString()
+          : "No command checks recorded by this receiver."}
+      </p>
+    </div>
+  );
+}
+
+function EnrollmentDialog({ user, onClose }) {
+  const [state, setState] = useState(null),
+    [finger, setFinger] = useState(0),
+    [busy, setBusy] = useState(false),
+    [uploading, setUploading] = useState(false),
+    [error, setError] = useState(""),
+    [connectionError, setConnectionError] = useState("");
+  const url = "/users/" + encodeURIComponent(user.user_id) + "/enrollment";
+  useEffect(() => {
+    if (busy) return;
+    let live = true,
+      timer;
+    async function refresh() {
+      try {
+        const next = await api(url);
+        if (live) {
+          setState(next);
+          setConnectionError("");
+        }
+      } catch (e) {
+        if (live) setConnectionError(e.message);
+      } finally {
+        if (live) timer = setTimeout(refresh, 3000);
+      }
+    }
+    refresh();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [url, busy]);
+  const request = state?.request;
+  const device = state?.device;
+  const sync = state?.registration;
+  const waiting = ["pending", "sent"].includes(request?.state);
+  const assigned = device?.device_sn;
+  const noPoll = device?.poll_age == null || device.poll_age > 90;
+  const slotSaved = state?.templates?.some((t) => t.finger_id === finger);
+  const templateSavedForSelection = request?.state === "template_saved" && request.finger_id === finger;
+  const allFingersSaved = state?.templates && fingerOptions.every((option) => state.templates.some((template) => template.finger_id === option.id));
+  const doneState = templateSavedForSelection || allFingersSaved;
+  const ready =
+    user.active &&
+    assigned &&
+    assigned === user.device_sn &&
+    ["confirmed", "pending", "sent"].includes(sync?.state);
+  const syncLabel = {
+    pending: "Profile queued for delivery",
+    sent: "Waiting for profile confirmation",
+    confirmed: "Profile confirmed by device",
+    failed: "Profile rejected by device",
+    superseded: "Profile sync cancelled",
+  };
+  const scanLabel = {
+    pending:
+      sync?.state === "confirmed"
+        ? "Waiting for the next command check"
+        : "Scan queued behind registration",
+    sent: "Scan requested. Follow the prompt on the machine.",
+    awaiting_template: "Device confirmed capture. Waiting for the template.",
+    template_saved: "Encrypted fingerprint template saved",
+    failed: "Enrollment failed",
+    expired: "Scan request expired",
+    superseded: "Scan request cancelled",
+  };
+  let detail;
+  if (!user.active) detail = "Activate this profile to enroll a fingerprint.";
+  else if (!assigned)
+    detail = "Edit this profile, select a biometric device and save.";
+  else if (assigned !== user.device_sn)
+    detail = "This profile changed. Reopen it to check the device.";
+  else if (!ready)
+    detail =
+      "Check the assigned device and save the profile again to retry registration.";
+  else if (noPoll)
+    detail =
+      "The machine must contact the updated receiver at its configured server IP and port. Check the receiver service and the LAN connection before requesting a scan.";
+  else if (sync.state === "pending")
+    detail = "The profile will be sent on the next command check.";
+  else if (sync.state === "sent")
+    detail = "The server is waiting for the machine to accept this profile.";
+  else
+    detail =
+      "Have the person ready at the scanner. Ask them to touch the sensor only when the machine prompts them.";
+  async function enroll() {
+    setBusy(true);
+    setError("");
+    try {
+      const queued = await api(url, {
+        method: "POST",
+        body: JSON.stringify({ finger_id: finger }),
+      });
+      setState((prev) => ({ ...prev, request: queued }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function requestUpload() {
+    setUploading(true);
+    setError("");
+    try {
+      await api(url + "/upload", {
+        method: "POST",
+        body: JSON.stringify({ finger_id: request?.finger_id ?? finger }),
+      });
+      setError("");
+      setState((prev) => ({ ...prev }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setUploading(false);
+    }
+  }
+  return (
+    <div className="modal-backdrop">
+      <section
+        className="panel enrollment-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="enrollment-title"
+      >
+        <button
+          className="icon-button modal-close"
+          aria-label="Close enrollment"
+          onClick={onClose}
+        >
+          <X />
+        </button>
+        <p className="eyebrow">FINGERPRINT ENROLLMENT</p>
+        <h2 id="enrollment-title">{user.name}</h2>
+        <p>
+          Biometric ID {user.user_id} &middot;{" "}
+          {assigned || user.device_sn || "No device assigned"}
+        </p>
+        {!state && !connectionError && (
+          <p>Checking registration and device status...</p>
+        )}
+        {state && (
+          <>
+            <div className="delivery-status">
+              {assigned && <PollingStatus device={device} />}
+              <b>
+                {syncLabel[sync?.state] || "Registration has not been sent"}
+                {sync?.state === "failed" && " (code " + sync.result + ")"}
+              </b>
+              <p>{detail}</p>
+            </div>
+            {request && (
+              <div className="enrollment-status" role="status">
+                <b>{scanLabel[request.state] || request.state}</b>
+                <p>
+                  {fingerName(request.finger_id)} · Device finger {request.finger_id}
+                  {waiting &&
+                    request.expires_at &&
+                    " / Expires at " +
+                      new Date(request.expires_at).toLocaleTimeString()}
+                </p>
+                {request.message && <p>{request.message}</p>}
+                {request.state === "expired" && (
+                  <p>
+                    {request.sent_at
+                      ? "The machine did not acknowledge the scan."
+                      : "The request expired before it could be sent."}
+                  </p>
+                )}
+                {request.state === "template_saved" && (
+                  <p>The template is already uploaded and encrypted on the VPS. No upload button is needed for this finger.</p>
+                )}
+                {(request.state === "awaiting_template" || request.state === "confirmed") && (
+                  <button type="button" className="secondary upload-template-button" disabled={uploading || waiting} onClick={requestUpload}>
+                    <Upload size={15} />
+                    {uploading ? "Requesting template…" : "Request upload to VPS"}
+                  </button>
+                )}
+              </div>
+            )}
+            {templateSavedForSelection && (
+              <div className="enrollment-result success" role="status">
+                <CheckCircle2 size={22} />
+                <div><b>Fingerprint registration successful</b><span>Device capture confirmed and template saved on the VPS.</span></div>
+              </div>
+            )}
+            {request && ["failed", "expired"].includes(request.state) && (
+              <div className="enrollment-result failure" role="alert">
+                <AlertCircle size={22} />
+                <div><b>Fingerprint registration was not completed</b><span>{request.message || "The device did not complete the request. Check the connection and try again."}</span></div>
+              </div>
+            )}
+            <div className="finger-picker">
+              <div className="finger-picker-heading"><b>Select a finger</b><span>Each finger maps to one device slot.</span></div>
+              <div className="finger-hands">
+                {['left', 'right'].map((hand) => <FingerHandGraphic key={hand} hand={hand} selected={finger} saved={state.templates.filter((template) => template.finger_id !== null).map((template) => template.finger_id)} disabled={waiting || busy} onSelect={setFinger} />)}
+              </div>
+              <p className="selected-finger">Selected: <b>{fingerName(finger)}</b> · Device finger {finger}</p>
+            </div>
+            <p>
+              {slotSaved
+                ? "Choose another slot to keep the saved fingerprint."
+                : "The scan waits for profile confirmation and expires after three minutes. Closing this window does not cancel it."}
+            </p>
+          </>
+        )}
+        {(connectionError || error) && (
+          <div className="error" role="alert">
+            {connectionError || error}
+          </div>
+        )}
+        <div className="form-actions">
+          <button className="secondary" onClick={onClose}>
+            Close
+          </button>
+          <button
+            className="primary"
+            disabled={doneState ? false : (busy || waiting || !ready || slotSaved || !!connectionError)}
+            onClick={doneState ? onClose : enroll}
+          >
+            {doneState ? <CheckCircle2 size={17} /> : <Fingerprint size={17} />}
+            {doneState ? "Done" : busy
+              ? "Requesting..."
+              : waiting
+                ? "Request active"
+                : noPoll || sync?.state !== "confirmed"
+                  ? "Queue enrollment"
+                  : "Enroll fingerprint"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}

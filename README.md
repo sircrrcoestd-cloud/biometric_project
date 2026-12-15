@@ -1,0 +1,118 @@
+# Campus registration and attendance
+
+Student-first administration interface built with React, Tailwind CSS, FastAPI and MySQL. Staff profiles use the same directory.
+
+## Included
+
+- Admin sign-in with hashed passwords, expiring database sessions and login throttling.
+- Student profiles with registration number, roll number, manual unique ID, department, contact information, optional photo, and residence. Teaching and non-teaching profiles use employee ID, unique ID and designation without student residence fields.
+- Generated SIMS website IDs (`SIMS` plus at least six digits) and separate numeric device PINs. Unique registration and roll/employee numbers.
+- Searchable directory with department, residence, type and status filters.
+- Persistent device command queue. States include pending, sent, confirmed, failed and superseded.
+- Device-originated user records do not overwrite campus profile fields.
+- Device punch roles (device status, check-in, or check-out) save the interpreted event with each new punch. Repeated identical uploads are deduplicated.
+- Daily and monthly attendance summaries show check-in, check-out and time outside, measured from check-out to the next check-in, including overnight returns. Individual punch history, department/residence/individual filters, CSV and Excel downloads, and browser Print / Save as PDF are available.
+
+## Local access
+
+Run from the project directory. Setup credentials are in the gitignored ADMIN_ACCESS.txt file. Database credentials and the salted admin password hash are in the gitignored .env file.
+
+    python -m pip install -r requirements.txt
+    npm install
+    python database.py
+    npm run build
+    python -m uvicorn main:app --host 127.0.0.1 --port 8005
+
+Open http://127.0.0.1:8005. For frontend development, run npm run dev with the backend running on 8005.
+
+The interface uses the college logo and SIR C R REDDY COLLEGE OF ENGINEERING branding.
+
+## Schema changes
+
+database.py performs repeatable additive migrations. It adds profile fields and unique indexes to users, creates devices, device_commands, admin_sessions and login_attempts, and adds an attendance time index. Existing user and attendance rows are preserved. MySQL schema changes implicitly commit, so use a database backup before applying to another installation.
+
+Devices found in historical attendance are listed with their historical last-contact timestamp. They are not claimed to be online.
+
+## Device workflow
+
+1. Register the person with the manual campus unique ID. A SIMS website ID and numeric device PIN are generated automatically. Existing device users should be matched separately to their current PIN before creating a new profile.
+2. Select the target device. Saving without a device is supported.
+3. The device polls /iclock/getrequest and receives its queued USERINFO command.
+4. A matching /iclock/devicecmd acknowledgment with Return=0 marks the command confirmed.
+5. In User directory, click Enroll fingerprint and choose an unused finger slot. The person places their finger on the scanner when prompted. Verify a real attendance punch afterward.
+
+A user-details acknowledgment confirms registration delivery. Remote enrollment has its own acknowledgment and template-receipt status. Physical device integration has not been verified by the automated tests. The server the device contacts must run the updated receiver connected to the same database. Running this application locally does not redirect the device.
+
+Inactive status is a campus profile flag. It cancels queued registration commands but does not revoke access on the physical biometric machine.
+
+With the device role set to “Use device status code”, labels follow mappings 0 check-in, 1 check-out, 2 break-out, 3 break-in, 4 overtime-in and 5 overtime-out. Set a device to check-in or check-out to classify every new punch from it as that event; changing its role later does not relabel saved punches. This controls server reporting and does not physically restrict the scanner to one kind of print. Raw codes remain visible and exported. Punch times are displayed as supplied by the device.
+
+## Deferred attendance rules
+
+College timings, hostel curfews, grace periods, working days, holidays, late-arrival and absence calculations are deliberately unconfigured. Daily summaries group recorded punches; a monthly present/absent matrix is not yet calculated. Outside time remains open until a return check-in is recorded.
+
+Online reports and browser print show up to 1,000 punches. CSV and Excel include the full filtered range up to 50,000 punches. Larger requests require narrower filters. CSV and Excel exports escape spreadsheet formulas.
+
+## Deployment
+
+Build the frontend, transfer the source and dist directory to the VPS, install requirements, run database.py and restart the existing service to load main:app on port 8005. Keep .env outside version control. The application does not deploy itself or change the VPS service.
+
+Use HTTPS for admin access and set COOKIE_SECURE=true in .env for deployment. DEVICE_SERIALS can contain a comma-separated device serial allowlist. Serial identifiers alone are not authentication. Existing ADMS routes support the original device protocol, so restrict device ingress with the deployment's network controls.
+
+Single administrator access is configured through ADMIN_USERNAME and ADMIN_PASSWORD_HASH. The hash format is salt:hex_digest using PBKDF2-HMAC-SHA256 with 600,000 iterations. Do not publish ADMIN_ACCESS.txt.
+
+## Verification
+
+    python -m py_compile main.py database.py
+    npm run build
+    python tests/test_integration.py
+
+The integration test uses the configured MySQL connection. All fixtures share a transaction and are rolled back, including test users, sessions, device commands and punches. MySQL auto-increment counters can still advance. It covers registration, conflicts, validation, editing, command routing/acknowledgments, attendance replay and exports.
+
+
+## Remote enrollment
+
+The directory provides Enroll fingerprint. An admin may queue a scan while a user profile is pending. The device must accept that profile before the receiver releases the scan on a subsequent poll. The three-minute timeout starts at the admin click. A failed registration cancels the queued scan. If the request expires, wait until the device is checking for commands, then start a new scan. The implementation uses the March 2020 ZKTeco Attendance PUSH protocol command ENROLL_FP with OVERWRITE=0 and finger slots 0–9. It waits for confirmed user synchronization, allows one active enrollment per device, expires unacknowledged requests after three minutes and never automatically replays a capture command. A failed/unsupported command stays visible.
+
+After a successful enrollment acknowledgment, a FINGERTMP query is queued for that user's selected finger. FP/FINGERTMP uploads and fingerprint BIODATA uploads are encrypted with Fernet before database storage. Template bytes are never returned by the admin API. Template data is a device-specific feature representation, not a fingerprint image. Matching for subsequent punches remains on the biometric device.
+
+The encryption key is BIOMETRIC_ENCRYPTION_KEY in .env. Keep this key backed up securely and separate from database exports. Losing it makes stored templates unreadable. Copy it securely with the backend configuration during deployment.
+
+The user described the hardware as “ZKT 200” over LAN. Exact model/firmware compatibility has not been verified. The implementation targets the documented 2020 protocol. Older firmware may require a different overwrite flag, template query or enrollment command. Do not assume hardware support from a successful software test. Live deployment and one observed enrollment are still required.
+
+Remote-enrollment tests use synthetic template bytes inside a rolled-back transaction. They verify one-at-a-time requests, no capture replay, acknowledgment followed by template receipt, encryption, duplicate-slot rejection, unsupported commands and expiry.
+
+Protocol reference
+https://studylib.net/doc/27718586/ilide.info-attendance-push-communication-protocol-2020032...
+
+
+## When the device display does not change
+
+A saved user, a sent registration and an acknowledged scan are separate events. In Biometric devices, the last command check comes from GET /iclock/getrequest. A recent attendance upload alone does not establish that the machine is checking for new commands. The status label uses a 90-second window. An administrator can watch the current profile and scan status in User directory > Enroll fingerprint.
+
+If no check appears, run the following from Windows PowerShell in the project folder with the VPS login available.
+
+    python check_receiver.py
+
+The default is root on the known Hostinger VPS with receiver port 8005. Use --user or --identity for a different SSH account or existing key and --port for a different receiver port. OpenSSH handles authentication at the terminal. The script checks the port listener, service state, deployed file presence, local API routes and recent device requests from the biometric.service journal. It writes only a diagnostic summary to receiver-check.log. No service configuration is changed. If the server runs manually, its output may be absent from the service journal.
+
+Check that the receiver has the updated main.py, database.py and enrollment.py, uses the same database and template key, and runs the migrated schema. A receiver that only returns OK from getrequest cannot deliver registrations. The deployment needs to allow the machine to reach its configured port. Confirm a fresh command check, then verify that the existing profile becomes confirmed. Do not imitate a device poll with its real serial number during diagnosis. That would consume commands addressed to the machine.
+
+
+## Installing the receiver on the VPS
+
+The diagnostic report on 15 December 2026 showed no listener on port 8005, no biometric.service and no enrollment.py or database.py in the old VPS project. Local registration therefore could not reach the scanner.
+
+Run the prepared deployment from Windows PowerShell in this project.
+
+    python deploy_receiver.py
+
+OpenSSH requests the VPS password directly. The helper uploads the built frontend, backend and required configuration over the encrypted SSH connection. It keeps the package in memory and does not write a local archive containing credentials. It installs a separate release under /opt/campus-biometric/releases, installs dependencies in a new virtual environment, applies additive migrations and creates biometric.service. The original project directory is preserved.
+
+The receiver listens on port 8005 and runs as an unprivileged systemd dynamic user. Configuration is stored in root-only /etc/campus-biometric.env. A backup of any previous generated service and configuration is retained under /opt/campus-biometric. Failed activation restores those previous files. Additive database migrations and the staged release remain for diagnosis. The helper refuses an occupied port or an unrelated existing biometric.service.
+
+The script verifies the local API and database-backed authentication route before enabling startup at boot. It then checks external access from Windows and writes receiver-deploy.log. Firewall rules are unchanged. A successful installation with failed external access still needs network diagnosis.
+
+Once the machine polls this receiver, queued user registration can synchronize. Expired scan requests require a fresh click after the person is ready at the sensor. The existing user should not be registered again.
+
+Use python deploy_receiver.py --check to validate the local package without connecting or deploying. Actual VPS installation is still pending until the authenticated deployment command finishes.
