@@ -13,7 +13,7 @@ def expire(c,sn=None):
     c.execute("""UPDATE device_commands SET state='expired' WHERE device_sn=%s
                  AND kind='enroll' AND state IN ('pending','sent') AND expires_at<UTC_TIMESTAMP()""",(sn,))
 
-def start(c,uid,finger):
+def start(c,uid,finger,replace=False):
     c.execute('SELECT * FROM users WHERE user_id=%s FOR UPDATE',(uid,))
     user=c.fetchone()
     if not user:
@@ -36,13 +36,13 @@ def start(c,uid,finger):
     if not sync or sync['state'] not in ('pending','sent','confirmed'):
         raise HTTPException(409,'Save the profile with this device to retry registration first.')
     c.execute('SELECT finger_id FROM fingerprint_templates WHERE user_id=%s AND device_sn=%s AND finger_id=%s LIMIT 1',(uid,sn,finger))
-    if c.fetchone():
+    if c.fetchone() and not replace:
         raise HTTPException(409,'This finger slot already has a saved template. Select another slot.')
     try:
         Fernet(os.environ['BIOMETRIC_ENCRYPTION_KEY'].encode())
     except (KeyError,ValueError):
         raise HTTPException(503,'Biometric template encryption is not configured')
-    command=f'ENROLL_FP PIN={uid}\tFID={finger}\tRETRY=3\tOVERWRITE=0'
+    command=f'ENROLL_FP PIN={uid}\tFID={finger}\tRETRY=3\tOVERWRITE={int(replace)}'
     c.execute("INSERT INTO device_commands(user_id,device_sn,command,kind,finger_id,expires_at) VALUES(%s,%s,%s,'enroll',%s,UTC_TIMESTAMP()+INTERVAL 3 MINUTE)",(uid,sn,command,finger))
     return {'id':c.lastrowid,'state':'pending','device_sn':sn,'finger_id':finger}
 
@@ -57,7 +57,7 @@ def status(c,uid):
     for key in ('last_seen','last_poll_at'):
         if device[key]:
             device[key]=device[key].replace(tzinfo=timezone.utc)
-    c.execute("""SELECT id,device_sn,finger_id,state,result,created_at,sent_at,expires_at,
+    c.execute("""SELECT id,device_sn,finger_id,state,result,created_at,sent_at,expires_at,command,
                  expires_at<UTC_TIMESTAMP() expired FROM device_commands
                  WHERE user_id=%s AND device_sn=%s AND kind='enroll' ORDER BY id DESC LIMIT 1""",(uid,sn))
     request=c.fetchone()
@@ -66,9 +66,10 @@ def status(c,uid):
     c.execute('SELECT device_sn,finger_id,format_name,received_at FROM fingerprint_templates WHERE user_id=%s AND device_sn=%s ORDER BY received_at DESC',(uid,sn))
     templates=c.fetchall()
     if request:
+        replacing='OVERWRITE=1' in request.pop('command')
         request['message']=ERRORS.get(request['result'],'Device returned code '+str(request['result']) if request['state']=='failed' else '')
         if request['state']=='confirmed':
-            saved=any(t['device_sn']==request['device_sn'] and t['finger_id']==request['finger_id'] and t['received_at']>=request['created_at'] for t in templates)
+            saved=any(t['device_sn']==request['device_sn'] and t['finger_id']==request['finger_id'] and t['received_at']>=request['created_at'] for t in templates) if not replacing else False
             request['state']='template_saved' if saved else 'awaiting_template'
         for key in ('created_at','sent_at','expires_at'):
             if request[key]:
@@ -113,6 +114,8 @@ def receive_template(c,sn,line,table):
     c.execute('''INSERT INTO fingerprint_templates(user_id,device_sn,finger_id,template_index,format_name,algorithm_version,encrypted_template,received_at)
         VALUES(%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP())
         ON DUPLICATE KEY UPDATE encrypted_template=VALUES(encrypted_template),algorithm_version=VALUES(algorithm_version),received_at=UTC_TIMESTAMP()''',(uid,sn,fid,index,fmt,version,encrypted))
+    c.execute("""UPDATE device_commands SET state='template_saved' WHERE user_id=%s AND device_sn=%s
+                 AND finger_id=%s AND kind='enroll' AND state='confirmed'""",(uid,sn,fid))
     return True
 
 def request_template(c,uid,finger):
@@ -121,6 +124,9 @@ def request_template(c,uid,finger):
     if not user or not user['device_sn']:
         raise HTTPException(400,'The user has no biometric device assigned')
     sn=user['device_sn']
+    c.execute("""UPDATE device_commands SET state='expired' WHERE user_id=%s AND device_sn=%s
+                 AND kind='template_query' AND state IN ('pending','sent')
+                 AND created_at<UTC_TIMESTAMP()-INTERVAL 3 MINUTE""",(uid,sn))
     c.execute("SELECT state FROM device_commands WHERE user_id=%s AND device_sn=%s AND kind='enroll' AND finger_id=%s ORDER BY id DESC LIMIT 1",(uid,sn,finger))
     enrollment_row=c.fetchone()
     if not enrollment_row or enrollment_row['state'] not in ('confirmed','template_saved','awaiting_template'):

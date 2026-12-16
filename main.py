@@ -21,6 +21,7 @@ from pydantic import BaseModel,Field,model_validator
 from database import database
 
 import enrollment
+import template_sync
 
 import logging
 
@@ -751,6 +752,7 @@ def commands(SN:str=''):
         c.execute("UPDATE devices SET last_poll_at=UTC_TIMESTAMP() WHERE serial=%s",(SN,))
 
         enrollment.expire(c,SN)
+        template_sync.prepare(c,SN)
 
         # A scan must never be delivered in the same poll as an unconfirmed profile.
 
@@ -766,17 +768,25 @@ def commands(SN:str=''):
 
                         AND r.user_id=d.user_id AND r.kind='userinfo' ORDER BY r.id DESC LIMIT 1)='confirmed'))
 
+                     AND (d.kind<>'template_sync' OR (
+                       EXISTS(SELECT 1 FROM users u WHERE u.user_id=d.user_id AND u.active=1)
+                       AND (SELECT p.state FROM device_commands p WHERE p.user_id=d.user_id
+                         AND p.device_sn=d.device_sn AND p.kind='userinfo' ORDER BY p.id DESC LIMIT 1)='confirmed'))
                      ORDER BY d.id LIMIT 20 FOR UPDATE""",(SN,))
 
         rows=c.fetchall()
 
         for row in rows:
+            if row['kind']=='template_sync' and SN not in {s.strip() for s in os.getenv('TEMPLATE_SYNC_DEVICE_SERIALS','').split(',')}:
+                row['withheld']=True
+                continue
+            row['command']=template_sync.deliver(row)
 
             c.execute("UPDATE device_commands SET state='sent',sent_at=UTC_TIMESTAMP() WHERE id=%s",(row['id'],))
 
             logger.info("Device command sent serial=%s command_id=%s kind=%s",SN,row['id'],row['kind'])
 
-    return Response('\n'.join(f"C:{r['id']}:{r['command']}" for r in rows) or 'OK',media_type='text/plain')
+    return Response('\n'.join(f"C:{r['id']}:{r['command']}" for r in rows if not r.get('withheld')) or 'OK',media_type='text/plain')
 
 
 
@@ -845,6 +855,7 @@ def frontend():
 class EnrollmentRequest(BaseModel):
 
     finger_id:int=Field(default=0,ge=0,le=9)
+    replace:bool=False
 
 
 
@@ -856,7 +867,7 @@ def enroll_fingerprint(user_id:str,data:EnrollmentRequest):
 
         with database() as (_,c):
 
-            result=enrollment.start(c,user_id,data.finger_id)
+            result=enrollment.start(c,user_id,data.finger_id,data.replace)
 
         logger.info("Enrollment queued user_id=%s command_id=%s",user_id,result['id'])
 
@@ -893,6 +904,16 @@ def request_template_upload(user_id:str,data:EnrollmentRequest):
 
 class DeviceMode(BaseModel):
     mode:Literal['device_status','checkin','checkout']
+
+@app.get('/api/users/{user_id}/template-sync',dependencies=[Depends(admin)])
+def template_sync_status(user_id:str):
+    with database() as (_,c):
+        c.execute("""SELECT d.id,d.device_sn,d.finger_id,d.state,d.result,d.created_at,d.sent_at
+          FROM device_commands d WHERE d.user_id=%s AND d.kind='template_sync'
+          AND NOT EXISTS(SELECT 1 FROM device_commands newer WHERE newer.user_id=d.user_id
+            AND newer.device_sn=d.device_sn AND newer.finger_id=d.finger_id
+            AND newer.kind='template_sync' AND newer.id>d.id) ORDER BY d.device_sn,d.finger_id""",(user_id,))
+        return {'items':c.fetchall()}
 
 class DeviceCreate(BaseModel):
     serial:str=Field(min_length=1,max_length=50,pattern=r'^[a-zA-Z0-9_-]+$')

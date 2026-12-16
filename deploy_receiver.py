@@ -21,9 +21,9 @@ def build_archive():
     if any(not config.get(key) for key in required):
         raise ValueError('The project .env is missing required configuration.')
     # Ship only application configuration, never unrelated environment values.
-    keys = required + ['DB_PORT', 'DEVICE_SERIALS', 'COOKIE_SECURE']
+    keys = required + ['DB_PORT', 'DEVICE_SERIALS', 'COOKIE_SECURE', 'TEMPLATE_SYNC_DEVICE_SERIALS', 'TEMPLATE_SYNC_USER_IDS']
     config = {key: config[key] for key in keys if config.get(key) is not None}
-    paths = [ROOT / name for name in ('main.py', 'database.py', 'enrollment.py',
+    paths = [ROOT / name for name in ('main.py', 'database.py', 'enrollment.py', 'template_sync.py',
                                      'requirements.txt', 'public/college-logo.png')]
     paths += sorted((ROOT / 'dist').rglob('*'))
     if not (ROOT / 'dist/index.html').is_file():

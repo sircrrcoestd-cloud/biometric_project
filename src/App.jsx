@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   LayoutDashboard,
   Users,
@@ -59,11 +59,11 @@ const typeNames = {
   non_teaching: "Non-teaching staff",
 };
 const fingerOptions = [
-  { id: 0, name: "Left thumb", hand: "left" },
-  { id: 1, name: "Left index", hand: "left" },
+  { id: 0, name: "Left little", hand: "left" },
+  { id: 1, name: "Left ring", hand: "left" },
   { id: 2, name: "Left middle", hand: "left" },
-  { id: 3, name: "Left ring", hand: "left" },
-  { id: 4, name: "Left little", hand: "left" },
+  { id: 3, name: "Left index", hand: "left" },
+  { id: 4, name: "Left thumb", hand: "left" },
   { id: 5, name: "Right thumb", hand: "right" },
   { id: 6, name: "Right index", hand: "right" },
   { id: 7, name: "Right middle", hand: "right" },
@@ -73,40 +73,31 @@ const fingerOptions = [
 const fingerName = (id) => fingerOptions.find((finger) => finger.id === id)?.name || `Finger ${id + 1}`;
 function FingerHandGraphic({ hand, selected, saved, disabled, onSelect }) {
   const left = hand === "left";
-  const fingers = left ? fingerOptions.slice(0, 5) : fingerOptions.slice(5);
+  const fingers = left ? fingerOptions.slice(0, 5) : fingerOptions.slice(5).reverse();
   const fingerPaths = [
-    "M82 126C67 123 53 111 39 99C31 92 21 94 16 103C10 113 14 124 24 132L58 158C70 167 84 163 94 151Z",
-    "M82 111L71 43C69 29 76 20 87 19C98 18 105 26 106 39L112 109Z",
-    "M112 108L108 28C107 14 115 6 126 6C137 6 144 14 144 27L143 109Z",
-    "M143 110L145 38C145 26 152 18 162 19C172 20 178 28 177 40L174 113Z",
-    "M173 114L178 58C179 47 186 40 195 42C204 44 209 52 207 63L198 126Z",
+    "M24 54 Q23 41 36 40 Q49 40 49 53 L48 104 Q48 116 35 116 Q23 116 23 104 Z",
+    "M58 28 Q58 15 72 15 Q86 15 85 29 L81 101 Q80 114 67 113 Q54 112 55 100 Z",
+    "M96 24 Q97 10 111 12 Q125 14 123 28 L114 107 Q113 120 99 118 Q86 116 88 103 Z",
+    "M137 57 Q141 44 154 48 Q167 52 162 65 L143 124 Q139 137 126 133 Q113 129 118 116 Z",
+    "M150 169 L185 146 Q196 139 204 150 Q212 162 201 170 L168 194 Q157 202 149 191 Q141 179 150 169 Z",
   ];
-  const nails = [
-    { cx: 45, cy: 108, rx: 9, ry: 5, r: -42 },
-    { cx: 87, cy: 31, rx: 8, ry: 4, r: -5 },
-    { cx: 126, cy: 17, rx: 8, ry: 4, r: 1 },
-    { cx: 161, cy: 30, rx: 8, ry: 4, r: 7 },
-    { cx: 193, cy: 54, rx: 7, ry: 4, r: 12 },
-  ];
+  const labels = [[36,82],[70,70],[106,71],[140,94],[177,174]];
   return (
     <div className={'hand-graphic ' + hand}>
       <span className="finger-hand-title">{left ? "Left hand" : "Right hand"}</span>
-      <svg viewBox="0 0 260 205" role="img" aria-label={`${left ? "Left" : "Right"} hand finger selection`}>
-        <g transform={left ? undefined : "translate(260 0) scale(-1 1)"}>
-          <path className="palm" d="M72 109C80 95 94 91 108 98C121 103 137 103 151 98C167 93 184 101 195 115C207 131 208 151 198 166C187 183 167 190 140 190L106 190C83 189 64 179 56 164C48 149 54 132 72 109Z" />
-          <path className="palm-crease" d="M74 134C94 121 115 126 128 139M128 139C144 123 169 122 188 135M97 162C117 171 145 172 168 162" />
+      <svg viewBox="0 0 230 250" role="group" aria-label={`${left ? "Left" : "Right"} hand finger selection`}>
+        <g transform={left ? undefined : "translate(230 0) scale(-1 1)"}>
+          <path className="palm" d="M31 138 C47 126 73 128 95 134 C122 139 137 150 136 170 C135 185 123 204 114 223 C108 236 92 239 69 237 C42 236 29 226 24 209 C17 183 14 153 31 138Z" />
           {fingerPaths.map((path, index) => {
             const option = fingers[index];
             const active = selected === option.id;
             const isSaved = saved.includes(option.id);
-            return <g key={option.id} className={'finger-shape ' + (active ? 'active' : '') + (isSaved ? 'saved' : '') + (disabled || isSaved ? ' disabled' : '')} onClick={() => !disabled && !isSaved && onSelect(option.id)} role="button" tabIndex={disabled || isSaved ? -1 : 0} aria-label={`${option.name}, device finger ${option.id}`} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && !disabled && !isSaved) onSelect(option.id); }}>
+            return <g key={option.id} className={'finger-shape ' + (active ? 'active' : '') + (isSaved ? 'saved' : '') + (disabled ? ' disabled' : '')} onClick={() => !disabled && onSelect(option.id)} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-pressed={active} aria-label={`${option.name}, device finger ${option.id}${isSaved ? ', saved; select to replace' : ''}`} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && !disabled) { event.preventDefault(); onSelect(option.id); } }}>
               <path d={path} />
-              <text x={index === 0 ? 43 : [88, 126, 161, 193][index - 1]} y={index === 0 ? 119 : [72, 70, 75, 91][index - 1]} textAnchor="middle">{option.id}</text>
+              <text x={labels[index][0]} y={labels[index][1]} transform={left ? undefined : `translate(${labels[index][0] * 2} 0) scale(-1 1)`} textAnchor="middle">{option.id}</text>
             </g>;
           })}
-          {nails.map((nail, index) => <ellipse key={index} className="finger-nail" cx={nail.cx} cy={nail.cy} rx={nail.rx} ry={nail.ry} transform={`rotate(${nail.r} ${nail.cx} ${nail.cy})`} />)}
         </g>
-        {selected !== null && <line className="finger-scan-line" x1="42" x2="218" y1="91" y2="91" />}
       </svg>
     </div>
   );
@@ -1623,6 +1614,9 @@ function PollingStatus({ device }) {
 }
 
 function EnrollmentDialog({ user, onClose }) {
+  const trackedRequest = useRef(null);
+  const [resultPopup, setResultPopup] = useState(null);
+  const [confirmReplace, setConfirmReplace] = useState(false);
   const [state, setState] = useState(null),
     [finger, setFinger] = useState(0),
     [busy, setBusy] = useState(false),
@@ -1640,6 +1634,12 @@ function EnrollmentDialog({ user, onClose }) {
         if (live) {
           setState(next);
           setConnectionError("");
+          const current = next.request;
+          if (trackedRequest.current === null && current && ["pending", "sent", "awaiting_template"].includes(current.state)) trackedRequest.current = current.id;
+          if (current?.id === trackedRequest.current && ["template_saved", "failed", "expired"].includes(current.state)) {
+            setResultPopup(current);
+            trackedRequest.current = -1;
+          }
         }
       } catch (e) {
         if (live) setConnectionError(e.message);
@@ -1661,8 +1661,6 @@ function EnrollmentDialog({ user, onClose }) {
   const noPoll = device?.poll_age == null || device.poll_age > 90;
   const slotSaved = state?.templates?.some((t) => t.finger_id === finger);
   const templateSavedForSelection = request?.state === "template_saved" && request.finger_id === finger;
-  const allFingersSaved = state?.templates && fingerOptions.every((option) => state.templates.some((template) => template.finger_id === option.id));
-  const doneState = templateSavedForSelection || allFingersSaved;
   const ready =
     user.active &&
     assigned &&
@@ -1706,14 +1704,17 @@ function EnrollmentDialog({ user, onClose }) {
   else
     detail =
       "Have the person ready at the scanner. Ask them to touch the sensor only when the machine prompts them.";
-  async function enroll() {
+  async function enroll(replace = false) {
+    if (slotSaved && !replace) { setConfirmReplace(true); return; }
+    setConfirmReplace(false);
     setBusy(true);
     setError("");
     try {
       const queued = await api(url, {
         method: "POST",
-        body: JSON.stringify({ finger_id: finger }),
+        body: JSON.stringify({ finger_id: finger, replace }),
       });
+      trackedRequest.current = queued.id;
       setState((prev) => ({ ...prev, request: queued }));
     } catch (e) {
       setError(e.message);
@@ -1721,6 +1722,17 @@ function EnrollmentDialog({ user, onClose }) {
       setBusy(false);
     }
   }
+  if (resultPopup) return (
+    <div className="modal-backdrop">
+      <section className="panel enrollment-outcome" role="alertdialog" aria-modal="true" aria-labelledby="enrollment-outcome-title">
+        {resultPopup.state === "template_saved" ? <CheckCircle2 className="outcome-icon success" size={64} /> : <AlertCircle className="outcome-icon failure" size={64} />}
+        <h2 id="enrollment-outcome-title">{resultPopup.state === "template_saved" ? "Enrollment successful!" : "Enrollment not completed"}</h2>
+        <p>{user.name} · {fingerName(resultPopup.finger_id)}</p>
+        <p>{resultPopup.state === "template_saved" ? "The fingerprint template is encrypted and saved in the server database." : resultPopup.message || "The device did not confirm completion before the request expired. Check the machine before trying again."}</p>
+        <div className="form-actions"><button autoFocus className="primary" onClick={onClose}>Back to user directory</button><button className="secondary" onClick={() => setResultPopup(null)}>{resultPopup.state === "template_saved" ? "Manage more fingers" : "Review and retry"}</button></div>
+      </section>
+    </div>
+  );
   async function requestUpload() {
     setUploading(true);
     setError("");
@@ -1815,13 +1827,15 @@ function EnrollmentDialog({ user, onClose }) {
             <div className="finger-picker">
               <div className="finger-picker-heading"><b>Select a finger</b><span>Each finger maps to one device slot.</span></div>
               <div className="finger-hands">
-                {['left', 'right'].map((hand) => <FingerHandGraphic key={hand} hand={hand} selected={finger} saved={state.templates.filter((template) => template.finger_id !== null).map((template) => template.finger_id)} disabled={waiting || busy} onSelect={setFinger} />)}
+                {['left', 'right'].map((hand) => <FingerHandGraphic key={hand} hand={hand} selected={finger} saved={state.templates.filter((template) => template.finger_id !== null).map((template) => template.finger_id)} disabled={waiting || busy || confirmReplace} onSelect={setFinger} />)}
               </div>
               <p className="selected-finger">Selected: <b>{fingerName(finger)}</b> · Device finger {finger}</p>
+              <p className="finger-legend">White: available · Green: saved · Pink: selected</p>
+              <p className="finger-legend">Numbers match the machine screen. Older enrollments keep their original slot; verify the physical finger before replacing it.</p>
             </div>
             <p>
               {slotSaved
-                ? "Choose another slot to keep the saved fingerprint."
+                ? "This slot is saved. Choose Replace fingerprint to capture it again."
                 : "The scan waits for profile confirmation and expires after three minutes. Closing this window does not cancel it."}
             </p>
           </>
@@ -1831,21 +1845,27 @@ function EnrollmentDialog({ user, onClose }) {
             {connectionError || error}
           </div>
         )}
+        {confirmReplace && <div className="replacement-confirm" role="alert">
+          <b>Replace {fingerName(finger)} (device finger {finger})?</b>
+          <p>A new scan will replace this slot on the selected device. The server copy is updated when the new template arrives.</p>
+          <button className="secondary" onClick={() => setConfirmReplace(false)}>Cancel</button>{" "}
+          <button className="primary" onClick={() => enroll(true)}>Confirm replacement</button>
+        </div>}
         <div className="form-actions">
           <button className="secondary" onClick={onClose}>
             Close
           </button>
           <button
             className="primary"
-            disabled={doneState ? false : (busy || waiting || !ready || slotSaved || !!connectionError)}
-            onClick={doneState ? onClose : enroll}
+            disabled={busy || uploading || waiting || !ready || !!connectionError || confirmReplace}
+            onClick={() => enroll(false)}
           >
-            {doneState ? <CheckCircle2 size={17} /> : <Fingerprint size={17} />}
-            {doneState ? "Done" : busy
+            <Fingerprint size={17} />
+            {busy
               ? "Requesting..."
               : waiting
                 ? "Request active"
-                : noPoll || sync?.state !== "confirmed"
+                : slotSaved ? "Replace fingerprint" : noPoll || sync?.state !== "confirmed"
                   ? "Queue enrollment"
                   : "Enroll fingerprint"}
           </button>

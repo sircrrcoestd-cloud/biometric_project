@@ -91,6 +91,10 @@ button svg {
   min-height: 100vh;
 }
 .sidebar {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   width: 246px;
   position: fixed;
   inset: 0 auto 0 0;
@@ -101,6 +105,14 @@ button svg {
   padding: 30px 18px 0;
   z-index: 20;
 }
+.sidebar > * { flex-shrink: 0; }
+.enrollment-outcome { width: min(480px, 100%); text-align: center; max-height: 90dvh; overflow-y: auto; }
+.enrollment-outcome .form-actions { flex-wrap: wrap; justify-content: center; }
+.outcome-icon { margin: 16px auto; animation: outcome-appear .3s ease-out; }
+.outcome-icon.success { color: #25824d; }
+.outcome-icon.failure { color: #b84035; }
+.replacement-confirm { padding: 16px; border: 1px solid #d9a757; border-radius: 10px; background: #fff8eb; margin-top: 15px; }
+@keyframes outcome-appear { from { transform: scale(.7); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 .brand {
   display: flex;
   gap: 10px;
@@ -1620,7 +1632,14 @@ td small {
 .hand-graphic .finger-shape:hover path, .hand-graphic .finger-shape:focus path { fill: #d9f2df; filter: drop-shadow(0 0 5px #8bd39b); }
 .hand-graphic .finger-shape.active path { fill: #ffaaa7; stroke: #ffd3d0; filter: drop-shadow(0 0 7px #ff817c); }
 .hand-graphic .finger-shape.active text { fill: #8b2421; }
-.hand-graphic .finger-shape.saved path { fill: #94b89d; opacity: .72; }
+.hand-graphic .finger-shape.saved path { fill: #94b89d; }
+.hand-graphic .finger-shape.saved.active path { fill: #ffaaa7; stroke: #ffd3d0; }
+.hand-graphic .finger-shape text { font-size: 18px; font-weight: 500; }
+.finger-hands { gap: 0; padding: 18px 6px; border-radius: 14px; background: #111b30; }
+.hand-graphic { border: 0; background: transparent; padding: 8px; }
+.hand-graphic .palm { stroke-width: 1; }
+@media (max-width: 680px) { .finger-hands { grid-template-columns: 1fr 1fr; } .finger-picker-heading { flex-wrap: wrap; } }
+@media (prefers-reduced-motion: reduce) { .outcome-icon, .finger-scan-line { animation: none; } }
 .hand-graphic .finger-shape.disabled { cursor: not-allowed; }
 .hand-graphic .finger-scan-line { stroke: #73e18b; stroke-width: 2; stroke-dasharray: 16 8; opacity: .9; animation: finger-scan 2.1s linear infinite; pointer-events: none; }
 @keyframes finger-scan { 0% { transform: translateY(-28px); opacity: 0; } 18% { opacity: .9; } 82% { opacity: .9; } 100% { transform: translateY(62px); opacity: 0; } }

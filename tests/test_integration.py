@@ -126,6 +126,24 @@ class RegistrationTests(unittest.TestCase):
         import os
         self.assertIn(template.encode(),Fernet(os.environ['BIOMETRIC_ENCRYPTION_KEY'].encode()).decrypt(encrypted))
         self.assertEqual(c.post(enroll_url,json={'finger_id':0}).status_code,409)
+        from unittest.mock import patch
+        with patch.dict(os.environ,{'TEMPLATE_SYNC_DEVICE_SERIALS':self.other,'TEMPLATE_SYNC_USER_IDS':self.pin}):
+            first=c.get('/iclock/getrequest',params={'SN':self.other})
+            self.assertIn('DATA UPDATE USERINFO',first.text)
+            self.assertNotIn('FINGERTMP',first.text)
+            profile_command=first.text.split(':')[1]
+            c.post('/iclock/devicecmd',params={'SN':self.other},content='ID='+profile_command+'&Return=0')
+            second=c.get('/iclock/getrequest',params={'SN':self.other})
+            self.assertIn('DATA UPDATE FINGERTMP',second.text)
+            self.assertTrue('TMP='+template in second.text,'Synthetic template missing from delivery')
+            self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.other}).text,'OK')
+            template_command=second.text.split(':')[1]
+            self.cursor.execute('SELECT command FROM device_commands WHERE id=%s',(template_command,))
+            self.assertNotIn(template,self.cursor.fetchone()['command'])
+            c.post('/iclock/devicecmd',params={'SN':self.other},content='ID='+template_command+'&Return=0')
+            delivery=c.get('/api/users/'+self.pin+'/template-sync').json()['items'][0]
+            self.assertEqual(delivery['state'],'confirmed')
+            self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.other}).text,'OK')
         upload=c.post(enroll_url+'/upload',json={'finger_id':0})
         self.assertEqual(upload.status_code,202,upload.text)
         query=c.get('/iclock/getrequest',params={'SN':self.sn})
@@ -143,6 +161,21 @@ class RegistrationTests(unittest.TestCase):
         self.cursor.execute("UPDATE device_commands SET expires_at=UTC_TIMESTAMP()-INTERVAL 1 SECOND WHERE id=%s",(c.get(enroll_url).json()['request']['id'],))
         self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.sn}).text,'OK')
         self.assertEqual(c.get(enroll_url).json()['request']['state'],'expired')
+        replacement=c.post(enroll_url,json={'finger_id':0,'replace':True})
+        self.assertEqual(replacement.status_code,202,replacement.text)
+        issued=c.get('/iclock/getrequest',params={'SN':self.sn})
+        self.assertIn('OVERWRITE=1',issued.text)
+        eid=issued.text.split(':')[1]
+        c.post('/iclock/devicecmd',params={'SN':self.sn},content='ID='+eid+'&Return=0')
+        self.assertEqual(c.get(enroll_url).json()['request']['state'],'awaiting_template')
+        self.cursor.execute('SELECT encrypted_template FROM fingerprint_templates WHERE user_id=%s',(self.pin,))
+        self.assertEqual(self.cursor.fetchone()['encrypted_template'],encrypted)
+        new_template=base64.b64encode(b'SYNTHETIC-REPLACEMENT-TEMPLATE').decode()
+        replaced='FP PIN='+self.pin+'\tFID=0\tValid=1\tTMP='+new_template
+        self.assertEqual(c.post('/iclock/cdata',params={'SN':self.sn,'table':'OPERLOG'},content=replaced).status_code,200)
+        self.assertEqual(c.get(enroll_url).json()['request']['state'],'template_saved')
+        self.cursor.execute('SELECT encrypted_template FROM fingerprint_templates WHERE user_id=%s',(self.pin,))
+        self.assertIn(new_template.encode(),Fernet(os.environ['BIOMETRIC_ENCRYPTION_KEY'].encode()).decrypt(self.cursor.fetchone()['encrypted_template']))
         self.assertEqual(c.put('/api/users/'+self.pin,json={**self.data,'active':False}).status_code,200)
         self.assertEqual(c.get('/api/users/'+self.pin).json()['active'],0)
         self.assertEqual(c.post('/api/users',json=self.data,headers={'X-Campus-Request':'0'}).status_code,403)

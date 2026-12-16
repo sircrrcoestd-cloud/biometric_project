@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
+    "dev": "node scripts/dev.mjs",
+    "dev:frontend": "vite --host 127.0.0.1",
+    "dev:backend": "python -m uvicorn main:app --host 127.0.0.1 --port 8005",
     "build": "vite build"
   },
   "dependencies": {
