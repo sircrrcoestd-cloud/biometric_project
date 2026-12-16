@@ -47,6 +47,10 @@ def migrate():
         for field,definition in additions.items():
             if field not in existing:
                 c.execute(f'ALTER TABLE users ADD COLUMN {field} {definition}')
+        if 'railway_student_id' not in existing:
+            c.execute('ALTER TABLE users ADD COLUMN railway_student_id INT NULL, ADD UNIQUE INDEX uq_railway_student (railway_student_id)')
+        import student_registry
+        student_registry.migrate(c)
         c.execute('UPDATE users SET unique_id=UUID() WHERE unique_id IS NULL')
         c.execute('SHOW INDEX FROM users')
         indexes={r['Key_name'] for r in c.fetchall()}
@@ -89,6 +93,10 @@ def migrate():
         c.execute('CREATE TABLE IF NOT EXISTS login_attempts(address VARCHAR(100) PRIMARY KEY,failures INT DEFAULT 0,started_at DATETIME NOT NULL)')
         c.execute('''CREATE TABLE IF NOT EXISTS biometric_pin_sequence (
             id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=100000000''')
+        c.execute("SELECT AUTO_INCREMENT FROM information_schema.tables WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='biometric_pin_sequence'")
+        sequence=c.fetchone()
+        if sequence and (sequence['AUTO_INCREMENT'] or 0)<100000000:
+            c.execute('ALTER TABLE biometric_pin_sequence AUTO_INCREMENT=100000000')
         c.execute('SHOW INDEX FROM attendance_logs')
         log_indexes={r['Key_name'] for r in c.fetchall()}
         c.execute("SHOW COLUMNS FROM attendance_logs LIKE 'event_type'")

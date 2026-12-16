@@ -1,5 +1,17 @@
 # Campus registration and attendance
 
+## Navigation and student registry
+
+Sidebar pages now use shareable hash URLs (`/#/devices`, `/#/users?department=...`, and `/#/register?user=...`). Refresh and browser Back/Forward retain the page, and department cards open an automatically filtered directory. Directory filter values and page number are retained in the URL on refresh. Unsaved registration form input is not stored across refreshes.
+
+Student registration includes **Find a student in Railway**. Search by exact registration number or unique ID, or part of a name, choose the student, review the imported fields, and save. The existing MySQL connection must have access to both schemas on the same server. The additive migration creates `railway.students.SIMS_Id` with a unique index and `users.railway_student_id`. The biometric profile and source student's SIMS link are committed in one transaction; failures roll back both. Existing linked students cannot be registered a second time or silently relinked. Staff and manual student registration remain available without a source link.
+
+Only registration-relevant fields are read. Gender and department codes are normalized, and `COLLEGE_BUS` maps to day scholar. Administrators review missing or invalid contact details before saving. Source student demographics remain unchanged; only `SIMS_Id` is written back, while the reviewed profile fields are stored in biometric users. Existing records are not bulk-linked automatically. Both tables must use InnoDB for transaction safety.
+
+Device synchronization now has compact delivery totals and expandable user/finger details. Report shortcuts group the existing daily, monthly, and transaction views using the supplied legacy software as a reference. Legacy attendance thresholds, leave rules, and unrelated modules are not adopted as college policy.
+
+Deploy the new `student_registry.py` alongside the backend; the deployment helper includes it automatically. Restart the backend after updating source files.
+
 ## Automatic fingerprint distribution
 
 If the local page says delivery is enabled but all counts stay zero, verify the receiver running on the address configured in the physical device is updated too. Updating only the local frontend/API is insufficient. The device card now reports eligible templates, the receiver's last synchronization check, and an explicit receiver-update warning. HTTP 200 from `/api/devices/.../template-sync` only means the status request succeeded. Actual delivery produces `Template queued`, `Device command sent`, and `Device command acknowledged` log entries on the receiver. No template contents are logged. The migration also adds `template_sync_checked_at` to detect devices polling an older receiver.

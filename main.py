@@ -6,7 +6,7 @@ from pathlib import Path
 
 from typing import Literal
 
-from fastapi import FastAPI,Depends,HTTPException,Request,Response
+from fastapi import FastAPI,Depends,HTTPException,Request,Response,Query
 
 from fastapi.responses import FileResponse,JSONResponse,StreamingResponse
 
@@ -22,6 +22,7 @@ from database import database
 
 import enrollment
 import template_sync
+import student_registry
 
 import logging
 
@@ -187,6 +188,7 @@ class Person(BaseModel):
 
     device_sn:str|None=Field(default=None,max_length=50,pattern=r'^[a-zA-Z0-9_-]*$')
     sync_devices:list[str]|None=Field(default=None,max_length=200)
+    railway_student_id:int|None=Field(default=None,gt=0)
 
     @model_validator(mode='after')
 
@@ -344,6 +346,7 @@ def create_person(data:Person):
             sims_id='SIMS'+str(record_id).zfill(6)
 
             c.execute('UPDATE users SET sims_id=%s WHERE id=%s',(sims_id,record_id))
+            student_registry.link(c,data.railway_student_id,sims_id,data)
 
             queue(c,data)
 
@@ -369,11 +372,18 @@ def update_person(user_id:str,data:Person):
 
         with database() as (_,c):
 
-            c.execute('SELECT user_id FROM users WHERE user_id=%s FOR UPDATE',(user_id,))
+            c.execute('SELECT user_id,sims_id,railway_student_id FROM users WHERE user_id=%s FOR UPDATE',(user_id,))
 
-            if not c.fetchone():
+            previous=c.fetchone()
+            if not previous:
 
                 raise HTTPException(404,'User not found')
+
+            source_id=data.railway_student_id or previous['railway_student_id']
+            if previous['railway_student_id'] and source_id!=previous['railway_student_id']:
+                raise HTTPException(409,'An existing source-student link cannot be reassigned')
+            values['railway_student_id']=source_id
+            student_registry.link(c,source_id,previous['sims_id'],data)
 
             c.execute('UPDATE users SET '+','.join(k+'=%s' for k in values)+' WHERE user_id=%s',(*values.values(),user_id))
 
@@ -406,6 +416,12 @@ def person(user_id:str):
         raise HTTPException(404,'User not found')
 
     return row
+
+
+@app.get('/api/student-registry',dependencies=[Depends(admin)])
+def find_registry_student(q:str=Query(default='',max_length=120)):
+    with database() as (_,c):
+        return {'items':student_registry.lookup(c,q)}
 
 
 

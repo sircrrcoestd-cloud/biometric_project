@@ -43,6 +43,40 @@ class RegistrationTests(unittest.TestCase):
         main.database=cls.original
         cls.conn.rollback()
         cls.context.__exit__(None,None,None)
+    def test_railway_registration_is_atomic(self):
+        c=self.client
+        self.assertEqual(TestClient(main.app).get('/api/student-registry',params={'q':'test'}).status_code,401)
+        self.assertEqual(c.get('/api/student-registry',params={'q':'a'}).status_code,400)
+        token='SRC'+secrets.token_hex(7)
+        self.cursor.execute('''INSERT INTO railway.students(userId,name,reg_no,uniqueId,dept_code,gender,residence_type)
+          SELECT userId,%s,%s,%s,'CSE','M','BOYS_HOSTEL' FROM railway.students LIMIT 1''',('Synthetic Registry '+token,token,token))
+        self.assertEqual(self.cursor.rowcount,1)
+        source_id=self.cursor.lastrowid
+        lookup=c.get('/api/student-registry',params={'q':token})
+        self.assertEqual(lookup.status_code,200)
+        source=next(r for r in lookup.json()['items'] if r['railway_student_id']==source_id)
+        self.assertEqual(source['gender'],'Male')
+        self.assertEqual(source['residence'],'boys_hostel')
+        self.assertNotIn('aadhar_no',source)
+        payload={**source,'active':True,'sync_devices':[],'device_sn':'MISSING_'+token}
+        # A failure after source linkage must roll back both schemas.
+        failed=c.post('/api/users',json=payload)
+        self.assertEqual(failed.status_code,400)
+        self.cursor.execute('SELECT SIMS_Id FROM railway.students WHERE id=%s',(source_id,))
+        self.assertIsNone(self.cursor.fetchone()['SIMS_Id'])
+        self.cursor.execute('SELECT COUNT(*) n FROM users WHERE railway_student_id=%s',(source_id,))
+        self.assertEqual(self.cursor.fetchone()['n'],0)
+        created=c.post('/api/users',json={**payload,'device_sn':None})
+        self.assertEqual(created.status_code,201,created.text)
+        identity=created.json()
+        self.cursor.execute('SELECT SIMS_Id FROM railway.students WHERE id=%s',(source_id,))
+        self.assertEqual(self.cursor.fetchone()['SIMS_Id'],identity['sims_id'])
+        saved=c.get('/api/users/'+identity['user_id']).json()
+        self.assertEqual(saved['railway_student_id'],source_id)
+        self.assertEqual(c.put('/api/users/'+identity['user_id'],json=saved).status_code,200)
+        self.assertEqual(c.post('/api/users',json={**payload,'device_sn':None}).status_code,409)
+        self.assertEqual(c.put('/api/users/'+identity['user_id'],json={**saved,'unique_id':'CHANGED123'}).status_code,409)
+
     def test_complete_registration_flow(self):
         c=self.client
         self.assertEqual(TestClient(main.app).get('/api/users').status_code,401)

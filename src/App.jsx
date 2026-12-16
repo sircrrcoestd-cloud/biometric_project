@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { readRoute, routeUrl, navigate } from "./navigation";
 import {
   LayoutDashboard,
   Users,
@@ -79,23 +80,21 @@ function DeviceTemplateSync({ serial }) {
     finally { setBusy(false); }
   }
   return <div className="device-template-sync">
-    <h4>Fingerprint synchronization</h4>
+    <div className="sync-heading"><h4>Fingerprint delivery</h4>{data && <span className={'badge ' + (data.enabled ? 'green' : 'amber')}>{data.enabled ? 'Enabled' : 'Paused'}</span>}</div>
     {error && <p role="alert">{error}</p>}
     {!data ? <p>Loading delivery status…</p> : <>
-      <p>{data.enabled ? "Automatic delivery enabled" : "Delivery not authorized"}</p>
-      <p role="status"><strong>{data.message}</strong></p>
-      <p>Eligible templates from other devices: {data.eligible ?? "—"}</p>
-      <p className="device-mode-note">To choose whose fingerprints this machine receives, open User directory → Edit user → Install fingerprints on selected devices. New devices receive only explicitly selected users.</p>
-      <p>Last synchronization check: {data.last_sync_check ? new Date(data.last_sync_check).toLocaleString() : "Not yet received from the device receiver"}</p>
-      <button className="text-button" disabled={busy} onClick={() => update()}>{data.enabled ? "Pause template delivery" : "Authorize template delivery"}</button>
-      <p>Pending: {data.counts.pending} · Awaiting device: {data.counts.sent} · Installed: {data.counts.confirmed} · Failed: {data.counts.failed}</p>
-      <p className="device-mode-note">Installed means the device acknowledged saving the template. Test a finger on the machine to confirm recognition. Pausing delivery does not remove fingerprints already installed.</p>
-      {data.enabled && data.counts.failed > 0 && <button className="text-button" disabled={busy} onClick={() => update(true)}>Retry failed deliveries</button>}
-      {data.items.length > 0 && <details><summary>Latest deliveries (up to 100)</summary>
-        <ul>{data.items.map(item => <li key={`${item.user_id}-${item.finger_id}`}>
-          {item.name || item.user_id} · {fingerName(item.finger_id)} · {item.state === "confirmed" ? "Installed" : item.state}{item.result && item.result !== "0" ? ` (${item.result})` : ""}
-        </li>)}</ul>
-      </details>}
+      <div className="sync-metrics">{[['pending','Queued'],['sent','Sent'],['confirmed','Installed'],['failed','Failed']].map(([key,label]) => <div key={key} className={'sync-metric ' + key}><b>{data.counts[key]}</b><span>{label}</span></div>)}</div>
+      <p className={'sync-status ' + data.status} role="status">{data.message}</p>
+      <div className="sync-actions"><button className="secondary" disabled={busy} onClick={() => update()}>{data.enabled ? "Pause delivery" : "Enable delivery"}</button>
+        {data.enabled && data.counts.failed > 0 && <button className="secondary" disabled={busy} onClick={() => update(true)}>Retry failed</button>}
+      </div>
+      <details className="sync-details"><summary>Delivery details & settings</summary>
+        <p>{data.eligible ?? 0} eligible templates · Last check: {data.last_sync_check ? new Date(data.last_sync_check).toLocaleString() : 'Waiting for receiver'}</p>
+        <p>Select destinations in <a href="#/users">User directory</a> → Edit user. Installed means the device accepted the template; verify with a physical scan. Pausing does not remove existing fingerprints.</p>
+        {data.items.length > 0 ? <div className="sync-table-wrap"><table><thead><tr><th>User</th><th>Finger</th><th>Delivery</th></tr></thead><tbody>
+          {data.items.map(item => <tr key={`${item.user_id}-${item.finger_id}`}><td>{item.name || item.user_id}</td><td>{fingerName(item.finger_id)}</td><td>{item.state === 'confirmed' ? 'Installed' : item.state}{item.result && item.result !== '0' ? ` (${item.result})` : ''}</td></tr>)}
+        </tbody></table></div> : <p>No deliveries yet.</p>}
+      </details>
     </>}
   </div>;
 }
@@ -186,7 +185,7 @@ const Icon = ({ icon: I, ...props }) => (
 export default function App() {
   const [auth, setAuth] = useState(null),
     [loading, setLoading] = useState(true),
-    [view, setView] = useState("register"),
+    [route, setRoute] = useState(() => readRoute()),
     [overview, setOverview] = useState({
       stats: {},
       departments: [],
@@ -197,6 +196,25 @@ export default function App() {
     [mobile, setMobile] = useState(false),
     [editing, setEditing] = useState(null),
     [revision, setRevision] = useState(0);
+  const view = route.page;
+  const editId = view === 'register' ? route.params.get('user') : null;
+  const [editLoading, setEditLoading] = useState(false);
+  useEffect(() => {
+    const changed = () => { setRoute(readRoute()); setMobile(false); setError(''); };
+    window.addEventListener('hashchange', changed);
+    if (!window.location.hash) history.replaceState(null, '', routeUrl('dashboard'));
+    return () => window.removeEventListener('hashchange', changed);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    setEditing(null);
+    if (!auth || !editId) { setEditLoading(false); return; }
+    setEditLoading(true);
+    api('/users/' + encodeURIComponent(editId)).then(value => { if (active) setEditing(value); })
+      .catch(e => { if (active) setError(e.message); })
+      .finally(() => { if (active) setEditLoading(false); });
+    return () => { active = false; };
+  }, [auth, editId]);
   async function refresh() {
     try {
       setOverview(await api("/overview"));
@@ -223,19 +241,14 @@ export default function App() {
       return () => clearTimeout(t);
     }
   }, [notice]);
-  const go = (page) => {
-    setView(page);
+  const go = (page, params = {}) => {
+    navigate(page, params);
     setMobile(false);
     setError("");
     if (page !== "register") setEditing(null);
   };
   async function edit(id) {
-    try {
-      setEditing(await api("/users/" + encodeURIComponent(id)));
-      setView("register");
-    } catch (e) {
-      setError(e.message);
-    }
+    go('register', {user:id});
   }
   if (loading)
     return (
@@ -274,15 +287,16 @@ export default function App() {
         <p className="nav-label">WORKSPACE</p>
         <nav>
           {nav.map(([id, label, I]) => (
-            <button
+            <a
               key={id}
               className={view === id ? "nav active" : "nav"}
-              onClick={() => go(id)}
+              href={routeUrl(id)}
+              aria-current={view === id ? 'page' : undefined}
             >
               <Icon icon={I} />
               {label}
               {view === id && <span className="nav-dot" />}
-            </button>
+            </a>
           ))}
         </nav>
         <div className="sidebar-bottom">
@@ -349,7 +363,8 @@ export default function App() {
               {error}
             </div>
           )}
-          {view === "register" && (
+          {view === 'register' && editId && editLoading && <p role="status">Loading user profile…</p>}
+          {view === "register" && (!editId || (editing?.user_id === editId && !editLoading)) && (
             <Registration
               key={editing?.user_id || "new"}
               editing={editing}
@@ -372,6 +387,8 @@ export default function App() {
           )}
           {view === "users" && (
             <Directory
+              key={route.params.get('department') || 'all'}
+              initialDepartment={route.params.get('department') || ''}
               overview={overview}
               onEdit={edit}
               onNew={() => {
@@ -462,7 +479,7 @@ export default function App() {
                     <p>
                       {d.total} registered {d.total === 1 ? "user" : "users"}
                     </p>
-                    <button className="text-button" onClick={() => go("users")}>
+                    <button className="text-button" onClick={() => go("users", {department:d.department})}>
                       Open user directory <ArrowUpRight size={16} />
                     </button>
                   </section>
@@ -487,7 +504,8 @@ export default function App() {
                 title="Biometric devices"
                 subtitle="Check when each machine last requested commands from the server."
               />
-              <div className="department-grid">
+              <div className="device-summary-strip"><span><b>{overview.devices.length}</b> devices</span><span><b>{overview.devices.filter(d => d.poll_age != null && d.poll_age <= 90).length}</b> checking for commands</span><span>Delivery status refreshes every 15 seconds</span></div>
+              <div className="device-grid">
                 {overview.devices.map((d) => (
                   <section className="panel" key={d.serial}>
                     <div className="round-icon">
@@ -736,6 +754,33 @@ function Login({ onLogin }) {
     </div>
   );
 }
+function StudentLookup({ linkedId, onSelect, onClear }) {
+  const [query, setQuery] = useState('');
+  const [items, setItems] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function search() {
+    setBusy(true); setError(''); setItems(null);
+    try { setItems((await api('/student-registry?q=' + encodeURIComponent(query.trim()))).items); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  return <section className="panel registry-lookup">
+    <div><p className="eyebrow">STUDENT RECORDS</p><h3>Find a student in Railway</h3>
+      <p>Load existing details, review them, then save. The same SIMS ID is recorded in both databases.</p></div>
+    {linkedId ? <div><p className="badge green">Selected student record #{linkedId}</p>{onClear && <button type="button" className="text-button" onClick={onClear}>Choose a different student</button>}</div> : <>
+      <div className="registry-search"><label>Registration number, unique ID or name
+        <input value={query} maxLength={120} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if(e.key === 'Enter') { e.preventDefault(); if(query.trim().length >= 3 && !busy) search(); } }} />
+      </label><button type="button" className="secondary" disabled={busy || query.trim().length < 3} onClick={search}><Search size={16}/>{busy ? 'Searching…' : 'Find student'}</button></div>
+      {error && <p role="alert" className="error">{error}</p>}
+      {items?.length === 0 && <p role="status">No matching student. Check the registration number or continue with manual registration.</p>}
+      {items?.length > 0 && <div className="registry-results">{items.map(item => <div className="registry-result" key={item.railway_student_id}>
+        <div><strong>{item.name || 'Unnamed student'}</strong><small>{item.registration_number || 'No registration number'} · {item.department || 'No department'} · {item.unique_id}</small></div>
+        <button type="button" className="secondary" disabled={!!item.linked_sims_id || !item.registration_number || !item.unique_id} onClick={() => onSelect(item)}>{item.linked_sims_id ? 'Linked: ' + item.linked_sims_id : !item.registration_number || !item.unique_id ? 'Source identity incomplete' : 'Use this student'}</button>
+      </div>)}</div>}
+    </>}
+  </section>;
+}
 function Registration({ editing, overview, onSaved, onCancel }) {
   const [data, setData] = useState({
       ...empty,
@@ -752,6 +797,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
       {props.required && <em> *</em>}
       <input
         value={data[key] || ""}
+        readOnly={!!data.railway_student_id && ['registration_number','unique_id'].includes(key)}
         onChange={(e) => set(key, e.target.value)}
         {...props}
       />
@@ -825,6 +871,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                 <button
                   type="button"
                   key={value}
+                  disabled={!!data.railway_student_id && value !== 'student'}
                   onClick={() => set("person_type", value)}
                   className={
                     data.person_type === value
@@ -843,6 +890,10 @@ function Registration({ editing, overview, onSaved, onCancel }) {
               ))}
             </div>
           </section>
+          {data.person_type === 'student' && <StudentLookup linkedId={data.railway_student_id} onClear={!editing?.railway_student_id ? () => setData(current => ({...current,...empty,...editing,sync_devices:current.sync_devices,railway_student_id:null})) : undefined} onSelect={student => {
+            const {linked_sims_id, ...fields} = student;
+            setData(current => ({...current, ...fields}));
+          }} />}
           <section className="panel form-panel">
             <Section
               number="01"
@@ -1152,19 +1203,22 @@ function Section({ number, title, text }) {
     </div>
   );
 }
-function Directory({ overview, onEdit, onNew, revision }) {
+function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }) {
   const [enrolling, setEnrolling] = useState(null);
   const [filters, setFilters] = useState({
-      q: "",
-      department: "",
-      residence: "",
-      person_type: "",
-      active: "",
+      q: readRoute().params.get('q') || "",
+      department: initialDepartment,
+      residence: readRoute().params.get('residence') || "",
+      person_type: readRoute().params.get('person_type') || "",
+      active: readRoute().params.get('active') || "",
     }),
-    [page, setPage] = useState(1),
+    [page, setPage] = useState(() => Math.max(1, Number(readRoute().params.get('page')) || 1)),
     [result, setResult] = useState({ items: [], total: 0 }),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
+  useEffect(() => {
+    history.replaceState(null, '', routeUrl('users', {...filters, page}));
+  }, [filters, page]);
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -1460,6 +1514,13 @@ function Reports({ overview }) {
         title="Every punch, in one place."
         subtitle="View daily and monthly records by department, residence or individual."
       />
+      <div className="report-shortcuts" aria-label="Report shortcuts">
+        {[['daily','Daily attendance','Check-in, check-out and outside time',CalendarDays],['monthly','Monthly attendance','Review a complete month',ClipboardList],['punches','Transaction log','Each punch and its source device',Fingerprint]].map(([key,label,description,I]) => <button key={key} className={'report-shortcut ' + ((key === 'punches' ? reportType === 'attendance' : reportType === 'presence' && period === key) ? 'selected' : '')} onClick={() => {
+          setResult(null); setReportType(key === 'punches' ? 'attendance' : 'presence');
+          if (key === 'daily') { setPeriod('daily'); setFilters(f => ({...f,start:today(),end:today()})); }
+          if (key === 'monthly') { const d=new Date(); setPeriod('monthly'); setFilters(f => ({...f,start:new Date(d.getFullYear(),d.getMonth(),1).toLocaleDateString('en-CA'),end:new Date(d.getFullYear(),d.getMonth()+1,0).toLocaleDateString('en-CA')})); }
+        }}><I size={24}/><strong>{label}</strong><span>{description}</span></button>)}
+      </div>
       <div className="info subtle">
         <CalendarDays size={20} />
         <div>
