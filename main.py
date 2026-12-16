@@ -186,6 +186,7 @@ class Person(BaseModel):
     photo:str|None=Field(default=None,max_length=2800000)
 
     device_sn:str|None=Field(default=None,max_length=50,pattern=r'^[a-zA-Z0-9_-]*$')
+    sync_devices:list[str]|None=Field(default=None,max_length=200)
 
     @model_validator(mode='after')
 
@@ -273,13 +274,25 @@ def queue(c,data):
 
     c.execute("""UPDATE device_commands SET state='superseded' WHERE user_id=%s
 
-                 AND state IN ('pending','sent') AND (device_sn<>%s OR kind='enroll')""",
+                 AND state IN ('pending','sent') AND kind IN ('enroll','template_query') AND (device_sn<>%s OR kind='enroll')""",
 
               (data.user_id, data.device_sn or ''))
 
     if not data.active:
 
         c.execute("UPDATE device_commands SET state='superseded' WHERE user_id=%s AND state IN ('pending','sent')", (data.user_id,))
+
+    if data.sync_devices is not None:
+        serials=set(data.sync_devices)
+        for serial in serials:
+            c.execute('SELECT serial FROM devices WHERE serial=%s',(serial,))
+            if not c.fetchone():raise HTTPException(400,'Select an existing device for fingerprint delivery')
+        c.execute('DELETE FROM user_device_access WHERE user_id=%s',(data.user_id,))
+        for serial in serials:
+            c.execute('INSERT INTO user_device_access(user_id,device_sn) VALUES(%s,%s)',(data.user_id,serial))
+        c.execute("""UPDATE device_commands d SET state='superseded' WHERE d.user_id=%s
+          AND d.kind IN ('template_sync','userinfo') AND d.state='pending' AND d.device_sn<>%s
+          AND NOT EXISTS(SELECT 1 FROM user_device_access a WHERE a.user_id=d.user_id AND a.device_sn=d.device_sn)""",(data.user_id,data.device_sn or ''))
 
     if data.device_sn:
 
@@ -305,7 +318,7 @@ def queue(c,data):
 
 def create_person(data:Person):
 
-    values=data.model_dump(exclude={'sims_id'})
+    values=data.model_dump(exclude={'sims_id','sync_devices'})
 
     values.update(role='0')
 
@@ -350,7 +363,7 @@ def update_person(user_id:str,data:Person):
 
         raise HTTPException(400,'Biometric ID cannot change because attendance is linked to it')
 
-    values=data.model_dump(exclude={'user_id','sims_id'})
+    values=data.model_dump(exclude={'user_id','sims_id','sync_devices'})
 
     try:
 
@@ -383,6 +396,10 @@ def person(user_id:str):
         c.execute('SELECT * FROM users WHERE user_id=%s',(user_id,))
 
         row=c.fetchone()
+
+        if row:
+            c.execute('SELECT device_sn FROM user_device_access WHERE user_id=%s ORDER BY device_sn',(user_id,))
+            row['sync_devices']=[item['device_sn'] for item in c.fetchall()]
 
     if not row:
 
@@ -770,14 +787,18 @@ def commands(SN:str=''):
 
                      AND (d.kind<>'template_sync' OR (
                        EXISTS(SELECT 1 FROM users u WHERE u.user_id=d.user_id AND u.active=1)
+                       AND EXISTS(SELECT 1 FROM user_device_access a WHERE a.user_id=d.user_id AND a.device_sn=d.device_sn)
                        AND (SELECT p.state FROM device_commands p WHERE p.user_id=d.user_id
                          AND p.device_sn=d.device_sn AND p.kind='userinfo' ORDER BY p.id DESC LIMIT 1)='confirmed'))
+                     AND (d.kind<>'userinfo' OR EXISTS(SELECT 1 FROM users u WHERE u.user_id=d.user_id
+                       AND (u.device_sn=d.device_sn OR EXISTS(SELECT 1 FROM user_device_access a
+                         WHERE a.user_id=d.user_id AND a.device_sn=d.device_sn))))
                      ORDER BY d.id LIMIT 20 FOR UPDATE""",(SN,))
 
         rows=c.fetchall()
 
         for row in rows:
-            if row['kind']=='template_sync' and SN not in {s.strip() for s in os.getenv('TEMPLATE_SYNC_DEVICE_SERIALS','').split(',')}:
+            if row['kind']=='template_sync' and not template_sync.authorized(c,SN):
                 row['withheld']=True
                 continue
             row['command']=template_sync.deliver(row)
@@ -904,6 +925,62 @@ def request_template_upload(user_id:str,data:EnrollmentRequest):
 
 class DeviceMode(BaseModel):
     mode:Literal['device_status','checkin','checkout']
+
+class TemplateSyncSettings(BaseModel):
+    enabled:bool
+
+@app.put('/api/devices/{serial}/template-sync',dependencies=[Depends(admin)])
+def configure_template_sync(serial:str,data:TemplateSyncSettings):
+    if not data.enabled and serial in {s.strip() for s in os.getenv('TEMPLATE_SYNC_DEVICE_SERIALS','').split(',')}:
+        raise HTTPException(409,'Remove this serial from TEMPLATE_SYNC_DEVICE_SERIALS on the server before disabling it here')
+    with database() as (_,c):
+        c.execute('SELECT serial FROM devices WHERE serial=%s FOR UPDATE',(serial,))
+        if not c.fetchone():raise HTTPException(404,'Device not found')
+        c.execute('UPDATE devices SET template_sync_enabled=%s WHERE serial=%s',(data.enabled,serial))
+        logger.info('Template synchronization authorization serial=%s enabled=%s',serial,data.enabled)
+    return {'enabled':data.enabled}
+
+@app.get('/api/devices/{serial}/template-sync',dependencies=[Depends(admin)])
+def device_template_sync(serial:str):
+    with database() as (_,c):
+        enabled=template_sync.authorized(c,serial)
+        c.execute('''SELECT template_sync_checked_at,TIMESTAMPDIFF(SECOND,last_poll_at,UTC_TIMESTAMP()) poll_age,
+          TIMESTAMPDIFF(SECOND,template_sync_checked_at,UTC_TIMESTAMP()) check_age FROM devices WHERE serial=%s''',(serial,))
+        receiver=c.fetchone()
+        if not receiver:raise HTTPException(404,'Device not found')
+        c.execute("""SELECT f.user_id FROM fingerprint_templates f JOIN users u
+          ON u.user_id=f.user_id AND u.device_sn=f.device_sn WHERE u.active=1
+          AND f.device_sn<>%s AND f.format_name='FP' AND f.template_index=0
+          AND EXISTS(SELECT 1 FROM user_device_access a WHERE a.user_id=f.user_id AND a.device_sn=%s)""",(serial,serial))
+        pilot={s.strip() for s in os.getenv('TEMPLATE_SYNC_USER_IDS','').split(',') if s.strip()}
+        eligible=sum(not pilot or r['user_id'] in pilot for r in c.fetchall())
+        c.execute("""SELECT d.user_id,u.name,d.finger_id,d.state,d.result
+          FROM device_commands d LEFT JOIN users u ON u.user_id=d.user_id
+          WHERE d.device_sn=%s AND d.kind='template_sync'
+          AND NOT EXISTS(SELECT 1 FROM device_commands n WHERE n.user_id=d.user_id
+            AND n.device_sn=d.device_sn AND n.finger_id=d.finger_id
+            AND n.kind='template_sync' AND n.id>d.id)
+          ORDER BY d.id DESC""",(serial,))
+        items=c.fetchall()
+        counts={state:sum(r['state']==state for r in items) for state in ('pending','sent','confirmed','failed')}
+        state,message=template_sync.progress(enabled,eligible,counts,receiver['poll_age'],receiver['check_age'])
+        checked=receiver['template_sync_checked_at']
+        return {'enabled':enabled,'counts':counts,'items':items[:100], 'eligible':eligible,
+          'status':state,'message':message,'last_sync_check':checked.replace(tzinfo=timezone.utc) if checked else None}
+
+@app.post('/api/devices/{serial}/template-sync/retry',dependencies=[Depends(admin)])
+def retry_template_sync(serial:str):
+    with database() as (_,c):
+        c.execute('SELECT serial FROM devices WHERE serial=%s FOR UPDATE',(serial,))
+        if not c.fetchone():raise HTTPException(404,'Device not found')
+        if not template_sync.authorized(c,serial):raise HTTPException(409,'Enable template synchronization first')
+        c.execute("""UPDATE device_commands SET state='superseded' WHERE device_sn=%s
+          AND kind='template_sync' AND state='failed'""",(serial,))
+        c.execute("""UPDATE device_commands p SET state='pending',result=NULL,sent_at=NULL
+          WHERE p.device_sn=%s AND p.kind='userinfo' AND p.state='failed'
+          AND EXISTS(SELECT 1 FROM fingerprint_templates f JOIN users u ON u.user_id=f.user_id
+            AND u.device_sn=f.device_sn WHERE f.user_id=p.user_id AND u.active=1)""",(serial,))
+    return {'message':'Failed deliveries will be retried on the next device poll'}
 
 @app.get('/api/users/{user_id}/template-sync',dependencies=[Depends(admin)])
 def template_sync_status(user_id:str):

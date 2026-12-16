@@ -3,6 +3,8 @@ import datetime
 import io
 import json
 import os
+import errno
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import socket
@@ -27,19 +29,58 @@ def environment_file(config):
     return '\n'.join(lines) + '\n'
 
 
+def receiver_owns_listener(output, control_group):
+    """Every reported listener must belong to the managed systemd unit."""
+    lines=[line for line in output.splitlines() if line.strip()]
+    if not lines or not control_group or control_group=='/':
+        return False
+    for line in lines:
+        pids=re.findall(r'pid=(\d+)',line)
+        if not pids:
+            return False
+        for pid in pids:
+            try:
+                groups=[entry.split(':',2)[2] for entry in Path('/proc',pid,'cgroup').read_text().splitlines()]
+            except (OSError,IndexError):
+                return False
+            if not any(group==control_group or group.startswith(control_group+'/') for group in groups):
+                return False
+    return True
+
+
+def check_port(port, managed, control_group):
+    try:
+        with socket.socket() as probe:
+            # Match Uvicorn's listener behavior after a restart: completed device
+            # connections in TIME_WAIT must not look like another live service.
+            probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            probe.bind(('0.0.0.0',port))
+    except OSError as exc:
+        if exc.errno!=errno.EADDRINUSE:
+            raise
+        listeners=subprocess.run(['ss','-H','-ltnp','sport = :'+str(port)],capture_output=True,text=True,check=True).stdout
+        if not listeners.strip():
+            raise RuntimeError(f'Port {port} is not bindable yet, but no TCP listener was found. Wait briefly and retry the deployment. No unrelated process was stopped.') from None
+        if not managed or not receiver_owns_listener(listeners,control_group):
+            raise RuntimeError(f'Port {port} is owned by an unverified process. Inspect with: sudo ss -ltnp "sport = :{port}". No process was stopped.') from None
+
+
 def main():
     port = int(sys.argv[1])
     if os.geteuid() != 0:
         raise RuntimeError('Run deployment with the VPS root account.')
     if not shutil.which('systemctl'):
         raise RuntimeError('This deployment needs systemd.')
-    state = subprocess.run(['systemctl', 'show', 'biometric.service', '--property=LoadState,Description,ActiveState'],
+    state = subprocess.run(['systemctl', 'show', 'biometric.service', '--property=LoadState,Description,ActiveState,ControlGroup,FragmentPath'],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
     if 'LoadState=loaded' in state and 'Description=Campus biometric receiver' not in state:
         raise RuntimeError('An existing service needs inspection before it can be replaced.')
-    # Refuse to take over a port currently occupied by another receiver or service.
-    with socket.socket() as probe:
-        probe.bind(('0.0.0.0', port))
+    properties=dict(line.split('=',1) for line in state.splitlines() if '=' in line)
+    managed=(properties.get('Description')=='Campus biometric receiver'
+             and properties.get('FragmentPath')=='/etc/systemd/system/biometric.service')
+    was_active=properties.get('ActiveState')=='active'
+    # Allow an upgrade only if the occupied port belongs to our managed unit.
+    check_port(port,managed,properties.get('ControlGroup',''))
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     base = Path('/opt/campus-biometric')
     base.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -62,6 +103,7 @@ def main():
         secret_backup.touch(mode=0o600)
         secret_backup.write_bytes(old_config)
     changed = False
+    stopped = False
     was_enabled = subprocess.run(['systemctl', 'is-enabled', 'biometric.service'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     try:
         payload = sys.stdin.buffer.read(20_000_001)
@@ -104,11 +146,17 @@ def main():
             print('Checking database schema and application imports...', flush=True)
             run([python, 'database.py'], cwd=release, env=runtime_env, stdout=detail, stderr=detail, timeout=90)
             run([python, '-c', 'import main; assert main.app'], cwd=release, env=runtime_env, stdout=detail, stderr=detail, timeout=30)
+        # Keep the existing receiver online during dependency installation and checks.
+        if managed and was_active:
+            print('Stopping the verified existing receiver for upgrade...',flush=True)
+            run(['systemctl','stop','biometric.service'])
+            stopped=True
+        check_port(port,False,'')
         # Root-owned config is read by systemd. The service uses an unprivileged dynamic user.
+        changed = True
         config_path.touch(mode=0o600, exist_ok=True)
         config_path.chmod(0o600)
         config_path.write_text(environment_file(config))
-        changed = True
         unit.write_text(f'''[Unit]
 Description=Campus biometric receiver
 After=network-online.target
@@ -141,7 +189,7 @@ WantedBy=multi-user.target
             try:
                 with opener.open(f'http://127.0.0.1:{port}/openapi.json', timeout=2) as response:
                     routes = json.load(response)['paths']
-                if '/api/users/{user_id}/enrollment' not in routes:
+                if not {'/api/users/{user_id}/enrollment','/api/devices/{serial}/template-sync'}.issubset(routes):
                     raise RuntimeError('Unexpected receiver application')
                 # This route checks the database before returning an expected login error.
                 try:
@@ -174,12 +222,23 @@ WantedBy=multi-user.target
             subprocess.run(['systemctl', 'daemon-reload'], check=False)
             if not was_enabled:
                 subprocess.run(['systemctl', 'disable', 'biometric.service'], check=False, stderr=subprocess.DEVNULL)
-        # Report only operational error names. Dependency output stays in a root-only log.
+        if was_active and (changed or stopped):
+            restored=subprocess.run(['systemctl','start','biometric.service'],check=False)
+            print('Previous receiver restart '+('requested successfully.' if restored.returncode==0 else 'failed; inspect systemctl status biometric.service.'),flush=True)
+        # Our RuntimeErrors contain operational descriptions, never configuration.
         print('Deployment stopped:', type(exc).__name__, flush=True)
+        if isinstance(exc,RuntimeError):
+            print('Reason:',str(exc),flush=True)
+            with log.open('a') as detail:
+                detail.write('\nDeployment failure: '+str(exc)+'\n')
         print('Detailed server log:', log, flush=True)
         print('Additive database migrations, if applied, are retained.', flush=True)
         raise SystemExit(1)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except RuntimeError as exc:
+        print('Deployment stopped:',str(exc),flush=True)
+        raise SystemExit(1)

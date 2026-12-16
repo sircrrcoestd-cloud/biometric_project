@@ -128,15 +128,41 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(c.post(enroll_url,json={'finger_id':0}).status_code,409)
         from unittest.mock import patch
         with patch.dict(os.environ,{'TEMPLATE_SYNC_DEVICE_SERIALS':self.other,'TEMPLATE_SYNC_USER_IDS':self.pin}):
+            self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.other}).text,'OK')
+            self.assertEqual(c.get('/api/devices/'+self.other+'/template-sync').json()['eligible'],0)
+            self.assertEqual(c.put('/api/users/'+self.pin,json={**self.data,'sync_devices':[self.other]}).status_code,200)
+            self.assertEqual(c.get('/api/users/'+self.pin).json()['sync_devices'],[self.other])
+            source_profile=c.get('/iclock/getrequest',params={'SN':self.sn})
+            for line in source_profile.text.splitlines():
+                if line.startswith('C:'):
+                    c.post('/iclock/devicecmd',params={'SN':self.sn},content='ID='+line.split(':')[1]+'&Return=0')
             first=c.get('/iclock/getrequest',params={'SN':self.other})
             self.assertIn('DATA UPDATE USERINFO',first.text)
             self.assertNotIn('FINGERTMP',first.text)
+            # Revoking a destination cancels pending templates; selecting it again restores delivery.
+            self.assertEqual(c.put('/api/users/'+self.pin,json={**self.data,'sync_devices':[]}).status_code,200)
+            self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.other}).text,'OK')
+            self.assertEqual(c.put('/api/users/'+self.pin,json={**self.data,'sync_devices':[self.other]}).status_code,200)
+            source_profile=c.get('/iclock/getrequest',params={'SN':self.sn})
+            for line in source_profile.text.splitlines():
+                if line.startswith('C:'):
+                    c.post('/iclock/devicecmd',params={'SN':self.sn},content='ID='+line.split(':')[1]+'&Return=0')
             profile_command=first.text.split(':')[1]
             c.post('/iclock/devicecmd',params={'SN':self.other},content='ID='+profile_command+'&Return=0')
             second=c.get('/iclock/getrequest',params={'SN':self.other})
             self.assertIn('DATA UPDATE FINGERTMP',second.text)
             self.assertTrue('TMP='+template in second.text,'Synthetic template missing from delivery')
             self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.other}).text,'OK')
+            summary=c.get('/api/devices/'+self.other+'/template-sync').json()
+            self.assertEqual(summary['counts']['sent'],1)
+            self.assertEqual(c.put('/api/devices/'+self.other+'/template-sync',json={'enabled':False}).status_code,409)
+        with patch.dict(os.environ,{'TEMPLATE_SYNC_DEVICE_SERIALS':'','TEMPLATE_SYNC_USER_IDS':self.pin}):
+            settings='/api/devices/'+self.other+'/template-sync'
+            self.assertFalse(c.get(settings).json()['enabled'])
+            self.assertEqual(c.put(settings,json={'enabled':True}).status_code,200)
+            self.assertTrue(c.get(settings).json()['enabled'])
+            self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.other}).text,'OK')
+            self.assertEqual(c.put(settings,json={'enabled':False}).status_code,200)
             template_command=second.text.split(':')[1]
             self.cursor.execute('SELECT command FROM device_commands WHERE id=%s',(template_command,))
             self.assertNotIn(template,self.cursor.fetchone()['command'])
@@ -176,6 +202,20 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(c.get(enroll_url).json()['request']['state'],'template_saved')
         self.cursor.execute('SELECT encrypted_template FROM fingerprint_templates WHERE user_id=%s',(self.pin,))
         self.assertIn(new_template.encode(),Fernet(os.environ['BIOMETRIC_ENCRYPTION_KEY'].encode()).decrypt(self.cursor.fetchone()['encrypted_template']))
+        with patch.dict(os.environ,{'TEMPLATE_SYNC_DEVICE_SERIALS':self.other,'TEMPLATE_SYNC_USER_IDS':self.pin}):
+            updated=c.get('/iclock/getrequest',params={'SN':self.other})
+            self.assertTrue('TMP='+new_template in updated.text,'Replacement was not delivered')
+            command_id=updated.text.split(':')[1]
+            c.post('/iclock/devicecmd',params={'SN':self.other},content='ID='+command_id+'&Return=-1002')
+            self.assertEqual(c.get('/iclock/getrequest',params={'SN':self.other}).text,'OK')
+            settings='/api/devices/'+self.other+'/template-sync'
+            self.assertEqual(c.get(settings).json()['counts']['failed'],1)
+            self.assertEqual(c.post(settings+'/retry').status_code,200)
+            retried=c.get('/iclock/getrequest',params={'SN':self.other})
+            self.assertTrue('TMP='+new_template in retried.text,'Failed template not retried')
+            command_id=retried.text.split(':')[1]
+            c.post('/iclock/devicecmd',params={'SN':self.other},content='ID='+command_id+'&Return=0')
+            self.assertEqual(c.get(settings).json()['counts']['confirmed'],1)
         self.assertEqual(c.put('/api/users/'+self.pin,json={**self.data,'active':False}).status_code,200)
         self.assertEqual(c.get('/api/users/'+self.pin).json()['active'],0)
         self.assertEqual(c.post('/api/users',json=self.data,headers={'X-Campus-Request':'0'}).status_code,403)

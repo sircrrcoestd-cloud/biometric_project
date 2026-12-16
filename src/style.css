@@ -1659,3 +1659,9 @@ td small {
 .enrollment-dialog {
   overscroll-behavior: contain;
 }
+/* Explicit fingerprint destinations in registration and profile editing. */
+.sync-device-options { margin-top: 20px; padding: 16px; border: 1px solid #d9e3dd; border-radius: 12px; min-width: 0; }
+.sync-device-options legend { font-weight: 600; }
+.sync-device-options p { font-size: 14px; line-height: 1.6; }
+.sync-device-options label { display: flex; align-items: center; gap: 12px; padding: 8px 0; overflow-wrap: anywhere; }
+.sync-device-options input[type="checkbox"] { width: 18px; height: 18px; flex-shrink: 0; }

@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "dev:frontend": "vite --host 127.0.0.1",
-    "dev:backend": "python -m uvicorn main:app --host 127.0.0.1 --port 8005",
+    "dev:frontend": "vite --host 0.0.0.0",
+    "dev:backend": "python -m uvicorn main:app --host 0.0.0.0 --port 8005",
     "build": "vite build"
   },
   "dependencies": {

@@ -53,6 +53,52 @@ const residenceNames = {
   boys_hostel: "Boys hostel",
   girls_hostel: "Girls hostel",
 };
+
+function DeviceTemplateSync({ serial }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const path = "/devices/" + encodeURIComponent(serial) + "/template-sync";
+  useEffect(() => {
+    let active = true;
+    const read = async () => {
+      try { const value = await api(path); if (active) { setData(value); setError(""); } }
+      catch (e) { if (active) setError(e.message); }
+    };
+    read();
+    const timer = setInterval(read, 15000);
+    return () => { active = false; clearInterval(timer); };
+  }, [path]);
+  async function update(retry = false) {
+    if (!retry && !data.enabled && !window.confirm("Enable delivery for users explicitly assigned to this device? Confirm this is your device, its connection is protected, and existing device PINs belong to the same people.")) return;
+    setBusy(true); setError("");
+    try {
+      await api(path + (retry ? "/retry" : ""), { method: retry ? "POST" : "PUT", ...(retry ? {} : { body: JSON.stringify({enabled: !data.enabled}) }) });
+      setData(await api(path));
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  return <div className="device-template-sync">
+    <h4>Fingerprint synchronization</h4>
+    {error && <p role="alert">{error}</p>}
+    {!data ? <p>Loading delivery status…</p> : <>
+      <p>{data.enabled ? "Automatic delivery enabled" : "Delivery not authorized"}</p>
+      <p role="status"><strong>{data.message}</strong></p>
+      <p>Eligible templates from other devices: {data.eligible ?? "—"}</p>
+      <p className="device-mode-note">To choose whose fingerprints this machine receives, open User directory → Edit user → Install fingerprints on selected devices. New devices receive only explicitly selected users.</p>
+      <p>Last synchronization check: {data.last_sync_check ? new Date(data.last_sync_check).toLocaleString() : "Not yet received from the device receiver"}</p>
+      <button className="text-button" disabled={busy} onClick={() => update()}>{data.enabled ? "Pause template delivery" : "Authorize template delivery"}</button>
+      <p>Pending: {data.counts.pending} · Awaiting device: {data.counts.sent} · Installed: {data.counts.confirmed} · Failed: {data.counts.failed}</p>
+      <p className="device-mode-note">Installed means the device acknowledged saving the template. Test a finger on the machine to confirm recognition. Pausing delivery does not remove fingerprints already installed.</p>
+      {data.enabled && data.counts.failed > 0 && <button className="text-button" disabled={busy} onClick={() => update(true)}>Retry failed deliveries</button>}
+      {data.items.length > 0 && <details><summary>Latest deliveries (up to 100)</summary>
+        <ul>{data.items.map(item => <li key={`${item.user_id}-${item.finger_id}`}>
+          {item.name || item.user_id} · {fingerName(item.finger_id)} · {item.state === "confirmed" ? "Installed" : item.state}{item.result && item.result !== "0" ? ` (${item.result})` : ""}
+        </li>)}</ul>
+      </details>}
+    </>}
+  </div>;
+}
 const typeNames = {
   student: "Student",
   teaching: "Teaching staff",
@@ -462,6 +508,7 @@ export default function App() {
                     <p className="device-mode-note">This labels new punches in reports. The scanner still decides whether a fingerprint matches.</p>
                     <p>Last contact</p>
                     <p>{new Date(d.last_seen).toLocaleString()}</p>
+                    <DeviceTemplateSync serial={d.serial} />
                   </section>
                 ))}
               </div>
@@ -693,6 +740,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
   const [data, setData] = useState({
       ...empty,
       ...editing,
+      sync_devices: editing?.sync_devices || [],
       active: editing ? !!editing.active : true,
     }),
     [busy, setBusy] = useState(false),
@@ -934,7 +982,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
               <label>SIMS website ID<input disabled value={data.sims_id || "Generated on registration"} /></label>
               <label>Numeric device PIN<input disabled value={data.user_id || "Generated on registration"} /></label>
               <label>
-                Biometric device
+                Fingerprint enrollment device
                 <select
                   value={data.device_sn || ""}
                   onChange={(e) => set("device_sn", e.target.value)}
@@ -958,6 +1006,21 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                 </select>
               </label>
             </div>
+            <fieldset className="sync-device-options">
+              <legend>Install fingerprints on selected devices</legend>
+              <p>After enrollment, saved fingerprints are delivered automatically to these destinations when they connect and template delivery is enabled. Select a newly added machine here to send this user's existing templates.</p>
+              {overview.devices.filter(d => d.serial !== data.device_sn).map(d => (
+                <label key={d.serial}>
+                  <input type="checkbox" checked={(data.sync_devices || []).includes(d.serial)}
+                    onChange={e => set("sync_devices", e.target.checked
+                      ? [...new Set([...(data.sync_devices || []), d.serial])]
+                      : (data.sync_devices || []).filter(serial => serial !== d.serial))} />
+                  <span>{d.serial}</span>
+                </label>
+              ))}
+              {overview.devices.filter(d => d.serial !== data.device_sn).length === 0 && <p>Add another device to select a delivery destination.</p>}
+              <p>The enrollment device keeps the captured fingerprint. Unchecking a destination stops future delivery; it does not remove fingerprints already installed.</p>
+            </fieldset>
             <div className="field-note">
               <Fingerprint size={17} />
               <span>

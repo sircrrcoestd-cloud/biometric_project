@@ -80,6 +80,7 @@ def main():
         response = httpx.get(f'http://147.93.96.24:{args.port}/openapi.json', timeout=10, trust_env=False)
         report['external_http'] = response.status_code
         report['enrollment_route'] = '/api/users/{user_id}/enrollment' in response.json().get('paths', {})
+        report['template_sync_route'] = '/api/devices/{serial}/template-sync' in response.json().get('paths', {})
     except Exception as exc:
         report['external_error'] = type(exc).__name__
         print('The receiver started inside the VPS, but external access still needs checking.')

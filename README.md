@@ -1,5 +1,23 @@
 # Campus registration and attendance
 
+## Automatic fingerprint distribution
+
+If the local page says delivery is enabled but all counts stay zero, verify the receiver running on the address configured in the physical device is updated too. Updating only the local frontend/API is insufficient. The device card now reports eligible templates, the receiver's last synchronization check, and an explicit receiver-update warning. HTTP 200 from `/api/devices/.../template-sync` only means the status request succeeded. Actual delivery produces `Template queued`, `Device command sent`, and `Device command acknowledged` log entries on the receiver. No template contents are logged. The migration also adds `template_sync_checked_at` to detect devices polling an older receiver.
+
+After deploying this release, open **Biometric devices → Authorize template delivery** for each verified destination. Authorization is stored in MySQL and persists across restarts. Newly discovered devices default to unauthorized. The existing `TEMPLATE_SYNC_DEVICE_SERIALS` environment allowlist also works; remove an environment entry before disabling that device in the UI.
+
+In registration or User directory → Edit user, select **Install fingerprints on selected devices**. Both device authorization and an explicit user/device assignment are required. Newly discovered devices and existing users have no destination assignments by default; select the intended users' destinations before synchronization. Adding a new machine never grants it all fingerprints. Selecting that machine for an existing user automatically delivers that user's already-saved supported finger templates on the next polls; no re-enrollment is needed. All supported fingers of the selected user are included, not an individual-finger subset. The enrollment device retains its captured fingerprints. Unchecking a destination cancels pending delivery but cannot recall commands already sent or delete device-local fingerprints.
+
+The additive `user_device_access` table stores selections. Only active users with FP templates from their assigned enrollment device are eligible. An optional `TEMPLATE_SYNC_USER_IDS` comma-separated numeric PIN list further limits delivery to pilot users. Attendance records alone do not contain fingerprint templates, and unrelated pre-existing device registrations are not imported automatically. Verify that numeric PINs identify the same people on both machines before authorizing delivery; an upload can replace the destination's same PIN/finger slot.
+
+At the next device command poll, the server queues the profile, waits for its successful acknowledgment, and then delivers the encrypted-at-rest template as a device command. It sends missing and updated templates, avoiding duplicates and waiting for an outstanding template acknowledgment before sending a newer revision. The source enrollment device already has its own templates and is not sent a duplicate. Supported transfer format is FP, template index 0; BIODATA and incompatible algorithms require separate hardware verification.
+
+The device card reports pending, awaiting acknowledgment, installed, and failed counts. Installed means the device returned success, not that an actual finger match was observed. Failed deliveries can be retried explicitly. Unacknowledged transfers are not automatically replayed. Pausing synchronization stops future template delivery; it does not delete fingerprints already on the device. Inactive users are excluded from new template delivery, but this does not revoke device-local access.
+
+Use a protected device network (for example a trusted VPN or supported authenticated HTTPS connection). The current serial-based receiver does not authenticate physical hardware by itself. Keep `BIOMETRIC_ENCRYPTION_KEY` unchanged during deployment. The additive migration adds `devices.template_sync_enabled`, default false. Run `python database.py` if deploying outside the supplied deployment helper.
+
+Validation uses synthetic templates and simulated devices with database fixtures rolled back. A real scan on each device is still required after deployment.
+
 Student-first administration interface built with React, Tailwind CSS, FastAPI and MySQL. Staff profiles use the same directory.
 
 ## Included

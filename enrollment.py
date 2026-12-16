@@ -142,7 +142,7 @@ def request_template(c,uid,finger):
 def acknowledged(c,row,result):
     if row['kind']=='userinfo' and result!='0':
         c.execute("""UPDATE device_commands SET state='failed',result='registration_failed'
-                     WHERE kind='enroll' AND user_id=%s AND device_sn=%s AND state='pending'""",(row['user_id'],row['device_sn']))
+                     WHERE kind IN ('enroll','template_sync') AND user_id=%s AND device_sn=%s AND state='pending'""",(row['user_id'],row['device_sn']))
     if row['kind']=='enroll' and result=='0':
         # Query only this person's selected finger if the device does not push it automatically.
         command=f"DATA QUERY FINGERTMP PIN={row['user_id']}\tFingerID={row['finger_id']}"

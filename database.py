@@ -63,6 +63,12 @@ def migrate():
         c.execute("SHOW COLUMNS FROM devices LIKE 'last_poll_at'")
         if not c.fetchone():
             c.execute("ALTER TABLE devices ADD COLUMN last_poll_at DATETIME NULL")
+        c.execute("SHOW COLUMNS FROM devices LIKE 'template_sync_enabled'")
+        if not c.fetchone():
+            c.execute("ALTER TABLE devices ADD COLUMN template_sync_enabled BOOLEAN NOT NULL DEFAULT FALSE")
+        c.execute("SHOW COLUMNS FROM devices LIKE 'template_sync_checked_at'")
+        if not c.fetchone():
+            c.execute("ALTER TABLE devices ADD COLUMN template_sync_checked_at DATETIME NULL")
         c.execute('SHOW COLUMNS FROM device_commands')
         columns={r['Field'] for r in c.fetchall()}
         if 'kind' not in columns:
@@ -77,6 +83,9 @@ def migrate():
             algorithm_version VARCHAR(40),encrypted_template MEDIUMBLOB NOT NULL,
             received_at DATETIME NOT NULL,PRIMARY KEY(user_id,device_sn,finger_id,template_index,format_name))''')
         c.execute('CREATE TABLE IF NOT EXISTS admin_sessions(token_hash CHAR(64) PRIMARY KEY,expires_at DATETIME NOT NULL)')
+        c.execute('''CREATE TABLE IF NOT EXISTS user_device_access (
+            user_id VARCHAR(50) NOT NULL,device_sn VARCHAR(50) NOT NULL,
+            PRIMARY KEY(user_id,device_sn))''')
         c.execute('CREATE TABLE IF NOT EXISTS login_attempts(address VARCHAR(100) PRIMARY KEY,failures INT DEFAULT 0,started_at DATETIME NOT NULL)')
         c.execute('''CREATE TABLE IF NOT EXISTS biometric_pin_sequence (
             id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=100000000''')
