@@ -49,6 +49,8 @@ async function api(path, options = {}) {
     );
   return data;
 }
+const deviceLabel = d => d?.nickname ? `${d.nickname} — ${d.serial || d.device_sn}` : (d?.serial || d?.device_sn || 'No device assigned');
+const designations = ['Correspondent','Principal','Vice Principal','Dean','HOD','Professor','Associate Professor','Assistant Professor','Lecturer','Lab Assistant','Lab Technician','Librarian','Administrative Officer','Office Assistant','Accountant','Warden','Attender','Security Guard','Driver','Housekeeping'];
 const residenceNames = {
   day_scholar: "Day scholar",
   boys_hostel: "Boys hostel",
@@ -88,7 +90,7 @@ function DeviceTemplateSync({ serial }) {
       <div className="sync-actions"><button className="secondary" disabled={busy} onClick={() => update()}>{data.enabled ? "Pause delivery" : "Enable delivery"}</button>
         {data.enabled && data.counts.failed > 0 && <button className="secondary" disabled={busy} onClick={() => update(true)}>Retry failed</button>}
       </div>
-      <details className="sync-details"><summary>Delivery details & settings</summary>
+      <details className="sync-details" open={data.counts.failed > 0}><summary>Delivery details & settings</summary>
         <p>{data.eligible ?? 0} eligible templates · Last check: {data.last_sync_check ? new Date(data.last_sync_check).toLocaleString() : 'Waiting for receiver'}</p>
         <p>Select destinations in <a href="#/users">User directory</a> → Edit user. Installed means the device accepted the template; verify with a physical scan. Pausing does not remove existing fingerprints.</p>
         {data.items.length > 0 ? <div className="sync-table-wrap"><table><thead><tr><th>User</th><th>Finger</th><th>Delivery</th></tr></thead><tbody>
@@ -174,6 +176,7 @@ const empty = {
   card_number: "",
   unique_id: "",
   residence: "day_scholar",
+  room_number: "",
   active: true,
   photo: null,
   device_sn: "",
@@ -198,6 +201,7 @@ export default function App() {
     [revision, setRevision] = useState(0);
   const view = route.page;
   const editId = view === 'register' ? route.params.get('user') : null;
+  const refreshSource = view === 'register' && route.params.get('source') === 'latest';
   const [editLoading, setEditLoading] = useState(false);
   useEffect(() => {
     const changed = () => { setRoute(readRoute()); setMobile(false); setError(''); };
@@ -210,11 +214,11 @@ export default function App() {
     setEditing(null);
     if (!auth || !editId) { setEditLoading(false); return; }
     setEditLoading(true);
-    api('/users/' + encodeURIComponent(editId)).then(value => { if (active) setEditing(value); })
+    api('/users/' + encodeURIComponent(editId) + (refreshSource ? '?refresh_source=true' : '')).then(value => { if (active) setEditing(value); })
       .catch(e => { if (active) setError(e.message); })
       .finally(() => { if (active) setEditLoading(false); });
     return () => { active = false; };
-  }, [auth, editId]);
+  }, [auth, editId, refreshSource]);
   async function refresh() {
     try {
       setOverview(await api("/overview"));
@@ -368,6 +372,10 @@ export default function App() {
             <Registration
               key={editing?.user_id || "new"}
               editing={editing}
+              onRetrieve={(id, restored) => {
+                setNotice(restored ? 'Profile retrieved with its existing SIMS ID. Activate it, select devices and enroll fingerprints again.' : 'Existing profile retrieved. Review the latest details and save changes.');
+                go('register', {user:id, source:'latest'});
+              }}
               overview={overview}
               onCancel={() => {
                 setEditing(null);
@@ -511,7 +519,7 @@ export default function App() {
                     <div className="round-icon">
                       <Fingerprint />
                     </div>
-                    <h3>{d.serial}</h3>
+                    <DeviceNickname device={d} onSaved={refresh} />
                     <PollingStatus device={d} />
                     <label className="device-mode-label">Punch role
                       <select value={d.attendance_mode || "device_status"} onChange={async (e) => {
@@ -578,16 +586,39 @@ export default function App() {
     </div>
   );
 }
+function DeviceNickname({ device, onSaved }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(device.nickname || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <div className="device-name">
+    <h3>{device.nickname || 'Unnamed device'}</h3><small className="mono">— {device.serial}</small>
+    <p className="device-mode-note">Names are optional. Synchronization uses the device serial shown above.</p>
+    {!editing ? <button className="secondary" onClick={() => { setName(device.nickname || ''); setEditing(true); }}>{device.nickname ? 'Edit name' : 'Add name'}</button> :
+      <form onSubmit={async e => {
+        e.preventDefault(); setBusy(true); setError('');
+        try { await api('/devices/' + encodeURIComponent(device.serial) + '/name', {method:'PUT',body:JSON.stringify({nickname:name})}); await onSaved(); setEditing(false); }
+        catch (e) { setError(e.message); } finally { setBusy(false); }
+      }}>
+        <label>Device nickname<input autoFocus maxLength={80} value={name} onChange={e => setName(e.target.value)} placeholder="Main gate — entrance" /></label>
+        <button className="secondary" disabled={busy}>Save name</button>
+        <button type="button" className="text-button" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+      </form>}
+    {error && <p className="error" role="alert">{error}</p>}
+  </div>;
+}
 function DeviceRegistration({ onSaved, onNotice, onError }) {
   const [serial, setSerial] = useState("");
+  const [nickname, setNickname] = useState('');
   const [mode, setMode] = useState("device_status");
   const [busy, setBusy] = useState(false);
   async function submit(event) {
     event.preventDefault();
     setBusy(true);
     try {
-      await api("/devices", { method: "POST", body: JSON.stringify({ serial: serial.trim(), mode }) });
+      await api("/devices", { method: "POST", body: JSON.stringify({ serial: serial.trim(), mode, nickname }) });
       setSerial("");
+      setNickname('');
       setMode("device_status");
       onNotice("Device added. It will show live status after its first connection.");
       await onSaved();
@@ -606,6 +637,7 @@ function DeviceRegistration({ onSaved, onNotice, onError }) {
       </div>
       <form className="device-add-form" onSubmit={submit}>
         <label>Device serial<input required pattern="[A-Za-z0-9_-]+" maxLength={50} value={serial} onChange={(e) => setSerial(e.target.value)} placeholder="e.g. CJOU201260055" /></label>
+        <label>Nickname (optional)<input maxLength={80} value={nickname} onChange={e => setNickname(e.target.value)} placeholder="Main gate entrance" /></label>
         <label>Punch role<select value={mode} onChange={(e) => setMode(e.target.value)}>
           <option value="device_status">Use device status code</option>
           <option value="checkin">Check-in only</option>
@@ -754,34 +786,93 @@ function Login({ onLogin }) {
     </div>
   );
 }
-function StudentLookup({ linkedId, onSelect, onClear }) {
+function StudentLookup({ personType, linkedId, onSelect, onClear, onRetrieve }) {
   const [query, setQuery] = useState('');
   const [items, setItems] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const student = personType === 'student';
+  const subject = student ? 'student' : personType === 'teaching' ? 'teaching staff member' : 'non-teaching staff member';
   async function search() {
     setBusy(true); setError(''); setItems(null);
-    try { setItems((await api('/student-registry?q=' + encodeURIComponent(query.trim()))).items); }
+    try {
+      const params = new URLSearchParams({q:query.trim(),person_type:personType});
+      const [biometric, source] = await Promise.allSettled([
+        api('/profile-lookup?' + params), api((student ? '/student-registry?' : '/staff-registry?') + params)
+      ]);
+      const existing = biometric.status === 'fulfilled' ? biometric.value.items : [];
+      const records = source.status === 'fulfilled' ? source.value.items : [];
+      const linkedRecords = new Map(records.filter(item => item.linked_user_id).map(item => [item.linked_user_id,item]));
+      const ids = new Set(existing.map(item => item.linked_user_id));
+      setItems([...existing.map(item => ({...item,...linkedRecords.get(item.linked_user_id)})), ...records.filter(item => !ids.has(item.linked_user_id))]);
+      if (biometric.status === 'rejected' || source.status === 'rejected') setError('Some records could not be searched. ' + (biometric.reason?.message || source.reason?.message || 'Please retry.'));
+    }
     catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
+  async function retrieve(item) {
+    if (item.deleted && !window.confirm('Retrieve this deleted profile with the same SIMS ID? Its fingerprints were erased. Activate the profile, select devices and enroll again after retrieval.')) return;
+    setBusy(true); setError('');
+    try { const result = await api('/users/' + encodeURIComponent(item.linked_user_id) + '/retrieve', {method:'POST'}); onRetrieve(result.user_id, result.restored); }
+    catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
   return <section className="panel registry-lookup">
-    <div><p className="eyebrow">STUDENT RECORDS</p><h3>Find a student in Railway</h3>
-      <p>Load existing details, review them, then save. The same SIMS ID is recorded in both databases.</p></div>
-    {linkedId ? <div><p className="badge green">Selected student record #{linkedId}</p>{onClear && <button type="button" className="text-button" onClick={onClear}>Choose a different student</button>}</div> : <>
-      <div className="registry-search"><label>Registration number, unique ID or name
+    <div><p className="eyebrow">{student ? 'STUDENT' : 'STAFF'} RECORDS</p><h3>Find a {subject}</h3>
+      <p>Search existing biometric profiles and college records. Retrieve a linked profile to keep its SIMS ID and attendance history.</p>
+      {!student && <p>Choose the correct staff type above. Review department, unique ID and designation before saving.</p>}</div>
+    {linkedId ? <div><p className="badge green">Student record selected</p>{onClear && <button type="button" className="text-button" onClick={onClear}>Reset selection</button>}</div> : <>
+      <div className="registry-search"><label>{student ? 'Registration number, unique ID or name' : 'Employee ID or name'}
         <input value={query} maxLength={120} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if(e.key === 'Enter') { e.preventDefault(); if(query.trim().length >= 3 && !busy) search(); } }} />
-      </label><button type="button" className="secondary" disabled={busy || query.trim().length < 3} onClick={search}><Search size={16}/>{busy ? 'Searching…' : 'Find student'}</button></div>
+      </label><button type="button" className="secondary" disabled={busy || query.trim().length < 3} onClick={search}><Search size={16}/>{busy ? 'Searching…' : student ? 'Find student' : 'Find staff'}</button></div>
       {error && <p role="alert" className="error">{error}</p>}
-      {items?.length === 0 && <p role="status">No matching student. Check the registration number or continue with manual registration.</p>}
-      {items?.length > 0 && <div className="registry-results">{items.map(item => <div className="registry-result" key={item.railway_student_id}>
-        <div><strong>{item.name || 'Unnamed student'}</strong><small>{item.registration_number || 'No registration number'} · {item.department || 'No department'} · {item.unique_id}</small></div>
-        <button type="button" className="secondary" disabled={!!item.linked_sims_id || !item.registration_number || !item.unique_id} onClick={() => onSelect(item)}>{item.linked_sims_id ? 'Linked: ' + item.linked_sims_id : !item.registration_number || !item.unique_id ? 'Source identity incomplete' : 'Use this student'}</button>
+      {items?.length === 0 && <p role="status">No matching record. Check the ID or continue with manual registration.</p>}
+      {items?.length > 0 && <div className="registry-results">{items.map(item => <div className="registry-result" key={item.linked_user_id || item.railway_student_id || item.roll_number}>
+        <div><strong>{item.name || 'Unnamed profile'}</strong><small>{item.registration_number || item.roll_number} · {item.department || 'Choose department'} · {item.unique_id}</small>
+          {item.linked_sims_id && <small>{item.deleted ? 'Deleted profile' : 'Linked profile'} · {item.linked_sims_id}</small>}
+        </div>
+        <button type="button" className="secondary" disabled={busy || (!item.linked_user_id && (!!item.linked_sims_id || (student && (!item.registration_number || !item.unique_id))))} onClick={() => item.linked_user_id ? retrieve(item) : onSelect(item)}>{item.linked_user_id ? 'Retrieve' : item.linked_sims_id ? 'Linked profile not found' : student ? 'Use this student' : 'Use this staff member'}</button>
       </div>)}</div>}
     </>}
   </section>;
 }
-function Registration({ editing, overview, onSaved, onCancel }) {
+function DeviceIdentity({ user }) {
+  const [state, setState] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const path = '/users/' + encodeURIComponent(user.user_id) + '/device-id';
+  useEffect(() => {
+    let active = true;
+    const read = async () => {
+      try { const value = await api(path); if (active) { setState(value); setError(''); } }
+      catch(e) { if (active) setError(e.message); }
+    };
+    read(); const timer = setInterval(read, 5000);
+    return () => { active = false; clearInterval(timer); };
+  }, [path]);
+  async function start(retry = false) {
+    if (!retry && !window.confirm('Install this student under the saved registration number on the enrollment and selected devices? Each device must acknowledge the new profile and fingerprints before its old numeric ID is removed. Attendance and SIMS ID will be retained.')) return;
+    setBusy(true); setError('');
+    try { setState(await api(path + (retry ? '/retry' : ''), {method:'POST'})); }
+    catch(e) { setError(e.message); } finally { setBusy(false); }
+  }
+  return <div className="device-identity-status">
+    <p><strong>Device User ID: {state?.device_pin || user.device_pin || user.user_id}</strong></p>
+    {state && state.device_pin !== state.registration_number && <>
+      <p>This profile still uses its older device ID. Save the correct registration number and device selections first, then migrate it below.</p>
+      <button type="button" className="secondary" disabled={busy || state.in_progress} onClick={() => start()}>Use registration number on devices</button>
+    </>}
+    {state?.in_progress && <p role="status">Device ID migration is in progress. Wait for each device to acknowledge installation and old-ID removal before editing or enrolling again.</p>}
+    {state?.complete && <p role="status">Devices acknowledged the new registration-number identity and removal of the old ID. Test the fingerprint on each device.</p>}
+    {state?.items.length > 0 && <details open={state.in_progress}><summary>Device ID migration details</summary>
+      <ul className="removal-devices">{state.items.map(row => <li key={row.id}><strong>{deviceLabel(row)}</strong><span>{({pin_profile:'Install registration ID',pin_template:'Install fingerprint',pin_delete:'Remove old ID'})[row.kind]}{row.finger_id != null ? ` (${fingerName(row.finger_id)})` : ''}: {row.state === 'held' ? 'Waiting for previous step' : row.state}{row.result && row.result !== '0' ? ` · Device code ${row.result}` : ''}</span></li>)}</ul>
+      {state.items.some(row => ['failed','sent'].includes(row.state)) && <><p>Retry resends failed commands and commands awaiting acknowledgement for more than two minutes.</p><button type="button" className="secondary" disabled={busy} onClick={() => start(true)}>Retry ID migration</button></>}
+    </details>}
+    {error && <p className="error" role="alert">{error}</p>}
+  </div>;
+}
+
+function Registration({ editing, overview, onSaved, onCancel, onRetrieve }) {
+  const [otherDesignation, setOtherDesignation] = useState(Boolean(editing?.designation && !designations.includes(editing.designation)));
   const [data, setData] = useState({
       ...empty,
       ...editing,
@@ -804,7 +895,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
     </label>
   );
   const requiredFields = data.person_type === "student"
-    ? ["name", "registration_number", "roll_number", "department", "unique_id"]
+    ? ["name", "registration_number", "department", "unique_id", ...(['boys_hostel','girls_hostel'].includes(data.residence) ? ['room_number'] : [])]
     : ["name", "roll_number", "department", "designation", "unique_id"];
   const completed = requiredFields.filter((k) => data[k]).length;
   async function photo(file) {
@@ -890,10 +981,12 @@ function Registration({ editing, overview, onSaved, onCancel }) {
               ))}
             </div>
           </section>
-          {data.person_type === 'student' && <StudentLookup linkedId={data.railway_student_id} onClear={!editing?.railway_student_id ? () => setData(current => ({...current,...empty,...editing,sync_devices:current.sync_devices,railway_student_id:null})) : undefined} onSelect={student => {
+          <StudentLookup key={data.person_type} personType={data.person_type} onRetrieve={onRetrieve} linkedId={data.railway_student_id} onClear={!editing?.railway_student_id ? () => setData(current => ({...current,...empty,...editing,sync_devices:current.sync_devices,railway_student_id:null})) : undefined} onSelect={student => {
             const {linked_sims_id, ...fields} = student;
             setData(current => ({...current, ...fields}));
-          }} />}
+          }} />
+          {editing && data.person_type === 'student' && !data.source_refreshed && <button type="button" className="secondary" onClick={() => onRetrieve(editing.user_id, false)}>Refresh student details</button>}
+          {data.source_message && <p className="info" role="status">{data.source_message}</p>}
           <section className="panel form-panel">
             <Section
               number="01"
@@ -958,6 +1051,8 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                 placeholder: "+91",
                 maxLength: 20,
               })}
+              {data.person_type === 'student' && field('parent_mobile', 'Parent mobile number', {type:'tel',maxLength:20})}
+              {data.person_type === 'student' && field('mother_mobile', 'Mother mobile number', {type:'tel',maxLength:20})}
             </div>
           </section>
           <section className="panel form-panel">
@@ -976,9 +1071,9 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                 placeholder: "23B81A4626",
                 maxLength: 80,
               })}
-              {field(
+              {data.person_type !== 'student' && field(
                 "roll_number",
-                data.person_type === "student" ? "Roll number" : "Employee ID",
+                "Employee ID",
                 {
                   required: true,
                   placeholder:
@@ -992,11 +1087,12 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                 <option value="">Select department</option>
                 {[...new Set([...departments, ...overview.departments.map((d) => d.department), data.department].filter(Boolean))].map((name) => <option key={name} value={name}>{name}</option>)}
               </select></label>
-              {data.person_type !== "student" && field("designation", "Designation / role", {
-                required: true,
-                placeholder: "Professor, Assistant Professor or other role",
-                maxLength: 100,
-              })}
+              {data.person_type !== "student" && <>
+                <label>Designation / role <em>*</em><select required value={otherDesignation ? '__other' : data.designation || ''} onChange={e => { setOtherDesignation(e.target.value === '__other'); set('designation', e.target.value === '__other' ? '' : e.target.value); }}>
+                  <option value="">Select designation</option>{designations.map(role => <option key={role}>{role}</option>)}<option value="__other">Other</option>
+                </select></label>
+                {otherDesignation && field('designation','Enter designation / role',{required:true,maxLength:100})}
+              </>}
               {field("joining_date", "Joining date", { type: "date" })}
               {field("unique_id", "Unique ID", { required: true, placeholder: "2023ENG111110026", maxLength: 36 })}
             </div>
@@ -1026,12 +1122,16 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                 </button>
               ))}
             </div>
+            {['boys_hostel','girls_hostel'].includes(data.residence) && <div className="form-grid" style={{marginTop:16}}>
+              {field('room_number', 'Hostel room number', {required:true,maxLength:30,placeholder:'e.g. B-204'})}
+            </div>}
           </section>}
           <section className="panel form-panel">
-            <Section number={data.person_type === "student" ? "04" : "03"} title="Biometric identity" text="The website ID and numeric device PIN are assigned when you save." />
+            <Section number={data.person_type === "student" ? "04" : "03"} title="Biometric identity" text="Students use their registration number as the physical device User ID. SIMS remains the website identity." />
+            {editing && data.person_type === 'student' && <DeviceIdentity user={editing} />}
             <div className="form-grid">
               <label>SIMS website ID<input disabled value={data.sims_id || "Generated on registration"} /></label>
-              <label>Numeric device PIN<input disabled value={data.user_id || "Generated on registration"} /></label>
+              <label>{data.person_type === 'student' ? 'Student ID (registration number)' : 'Employee ID'}<input disabled value={(data.person_type === 'student' ? data.registration_number : data.roll_number) || 'Enter above'} /></label>
               <label>
                 Fingerprint enrollment device
                 <select
@@ -1041,7 +1141,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                   <option value="">Save profile without device sync</option>
                   {overview.devices.map((d) => (
                     <option key={d.serial} value={d.serial}>
-                      {d.serial}
+                      {deviceLabel(d)}
                     </option>
                   ))}
                 </select>
@@ -1066,7 +1166,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                     onChange={e => set("sync_devices", e.target.checked
                       ? [...new Set([...(data.sync_devices || []), d.serial])]
                       : (data.sync_devices || []).filter(serial => serial !== d.serial))} />
-                  <span>{d.serial}</span>
+                  <span>{deviceLabel(d)}</span>
                 </label>
               ))}
               {overview.devices.filter(d => d.serial !== data.device_sn).length === 0 && <p>Add another device to select a delivery destination.</p>}
@@ -1075,7 +1175,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
             <div className="field-note">
               <Fingerprint size={17} />
               <span>
-                The numeric PIN is sent to the selected device. Existing device users must be matched separately before registering a new profile.
+                The device user ID is sent to the enrollment device and selected destinations. New student IDs require a device that accepts letters and numbers.
               </span>
             </div>
             {!data.active && (
@@ -1119,7 +1219,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
                 </div>
               )}
               <h3>{data.name || "Your new campus member"}</h3>
-              <p>{data.roll_number || "Roll number / Employee ID"}</p>
+              <p>{(data.person_type === 'student' ? data.registration_number : data.roll_number) || "Registration number / Employee ID"}</p>
               <span className="preview-type">
                 {typeNames[data.person_type]}
               </span>
@@ -1172,7 +1272,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
             <div>
               <span>2</span>
               <p>
-                <b>Sync with the device</b>Select a device to queue their numeric PIN and name.
+                <b>Sync with the device</b>Select a device to send the device User ID and name.
               </p>
             </div>
             <div>
@@ -1185,7 +1285,7 @@ function Registration({ editing, overview, onSaved, onCancel }) {
             </div>
           </section>
           <p className="aside-note">
-            <ShieldCheck size={16} />Enter the unique ID yourself. The SIMS ID and numeric device PIN are generated on save.
+            <ShieldCheck size={16} />Students use their registration number on devices. The SIMS website ID is generated on save.
           </p>
         </aside>
       </div>
@@ -1203,7 +1303,75 @@ function Section({ number, title, text }) {
     </div>
   );
 }
+function DeleteProfile({ user, onClose, onDeleted }) {
+  const dialog = useRef(null);
+  const [deleted, setDeleted] = useState(Boolean(user.deleted_at));
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const endpoint = '/users/' + encodeURIComponent(user.user_id);
+  useEffect(() => { dialog.current.showModal(); }, []);
+  useEffect(() => {
+    if (!deleted) return;
+    let cancelled = false, timer;
+    async function load() {
+      try {
+        const result = await api(endpoint + '/deletion');
+        if (!cancelled) { setStatus(result); setError(''); }
+      } catch (e) { if (!cancelled) setError(e.message); }
+      if (!cancelled) timer = setTimeout(load, 5000);
+    }
+    load();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [deleted, endpoint]);
+  async function remove() {
+    setBusy(true); setError('');
+    try {
+      setStatus(await api(endpoint, { method: 'DELETE' }));
+      setDeleted(true); onDeleted();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  async function retry() {
+    setBusy(true); setError('');
+    try { setStatus(await api(endpoint + '/deletion/retry', { method: 'POST' })); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  return <dialog ref={dialog} className="deletion-dialog" aria-labelledby="deletion-title" onCancel={onClose}>
+    <h2 id="deletion-title">{deleted ? 'Device removal status' : 'Delete this user?'}</h2>
+    <p><strong>{user.name}</strong> · {user.registration_number || user.roll_number || user.user_id}</p>
+    {!deleted ? <>
+      <p>This removes the profile from the active directory and erases its saved server fingerprint templates. Removal commands will be sent to every device known to have this user, including former destinations.</p>
+      <p>Attendance history and the linked student record are retained. This cannot be undone here.</p>
+      <p className="warning-text">Offline devices can still recognize this user until they reconnect and confirm removal.</p>
+    </> : <>
+      <p role="status">{!status ? 'Checking device removal…' : status.complete
+        ? status.devices.length ? 'All listed devices acknowledged removal.' : 'Profile deleted. No associated devices were found.'
+        : 'Profile deleted from the active directory. Device removal is still in progress.'}</p>
+      <p>Pending means waiting for a device; sent means awaiting its acknowledgement. Check this status later under Deleted profiles.</p>
+      <ul className="removal-devices">{status?.devices.map(d => <li key={d.id}>
+        <strong>{deviceLabel(d)}</strong>
+        <span className={'badge ' + (d.state === 'confirmed' ? 'green' : d.state === 'failed' ? 'red' : 'neutral')}>
+          {({confirmed:'Removal acknowledged',sent:'Awaiting acknowledgement',pending:'Waiting for device',failed:'Removal failed'})[d.state] || d.state}
+        </span>
+        {d.state !== 'confirmed' && <small>{d.poll_age == null || d.poll_age > 120 ? 'No recent connection. Removal will wait for this device.' : 'Device is connected.'}</small>}
+        {d.state === 'failed' && <small>Device returned: {d.result}</small>}
+      </li>)}</ul>
+      <p className="warning-text">Until removal is acknowledged, the device may still accept the fingerprint. After acknowledgement, test the device to verify access was removed.</p>
+    </>}
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="form-actions">
+      <button className="secondary" onClick={onClose} disabled={busy}>{deleted ? 'Close' : 'Cancel'}</button>
+      {!deleted && <button className="danger-button" disabled={busy} onClick={remove}>{busy ? 'Deleting…' : 'Delete user and device fingerprints'}</button>}
+      {deleted && status?.devices.some(d => d.state === 'failed') && <button className="primary" disabled={busy} onClick={retry}>Retry failed removals</button>}
+    </div>
+  </dialog>;
+}
+
 function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }) {
+  const [deleting, setDeleting] = useState(null);
+  const [refresh, setRefresh] = useState(0);
   const [enrolling, setEnrolling] = useState(null);
   const [filters, setFilters] = useState({
       q: readRoute().params.get('q') || "",
@@ -1211,6 +1379,7 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
       residence: readRoute().params.get('residence') || "",
       person_type: readRoute().params.get('person_type') || "",
       active: readRoute().params.get('active') || "",
+      deleted: readRoute().params.get('deleted') || "false",
     }),
     [page, setPage] = useState(() => Math.max(1, Number(readRoute().params.get('page')) || 1)),
     [result, setResult] = useState({ items: [], total: 0 }),
@@ -1249,7 +1418,7 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
       cancelled = true;
       clearTimeout(t);
     };
-  }, [filters, page, revision]);
+  }, [filters, page, revision, refresh]);
   function change(k, v) {
     setFilters((f) => ({ ...f, [k]: v }));
     setPage(1);
@@ -1270,16 +1439,20 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
       <section className="panel directory">
         <div className="directory-heading">
           <h3>
-            All users <span className="count">{result.total}</span>
+            {filters.deleted === 'true' ? 'Deleted profiles' : 'All users'} <span className="count">{result.total}</span>
           </h3>
           <span>Students & staff</span>
         </div>
         <div className="filters">
+          <select aria-label="Profile directory" value={filters.deleted} onChange={e => { change('deleted', e.target.value); change('active', ''); }}>
+            <option value="false">Current profiles</option>
+            <option value="true">Deleted profiles</option>
+          </select>
           <div className="search-input">
             <Search size={17} />
             <input
               aria-label="Search users"
-              placeholder="Search name, roll number or ID…"
+              placeholder="Search name, registration number or employee ID…"
               value={filters.q}
               onChange={(e) => change("q", e.target.value)}
             />
@@ -1337,10 +1510,10 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
               <table>
                 <thead>
                   <tr>
-                    <th>Name / roll number</th>
+                    <th>Name / Registration / Employee ID</th>
                     <th>Department</th>
                     <th>Residence / role</th>
-                    <th>SIMS ID / device PIN</th>
+                    <th>SIMS ID</th>
                     <th>Status</th>
                     <th>Device sync</th>
                     <th>Fingerprint</th>
@@ -1358,7 +1531,7 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
                           <div>
                             <b>{r.name || "Incomplete profile"}</b>
                             <small>
-                              {r.roll_number || "Roll number needed"} ·{" "}
+                              {(r.person_type === 'student' ? r.registration_number : r.roll_number) || "ID needed"} ·{" "}
                               {typeNames[r.person_type]}
                             </small>
                           </div>
@@ -1366,14 +1539,14 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
                       </td>
                       <td>{r.department || "Unassigned"}</td>
                       <td>{r.person_type === "student" ? residenceNames[r.residence] : (r.designation || typeNames[r.person_type])}</td>
-                      <td className="mono"><b>{r.sims_id || "—"}</b><small>{r.user_id}</small></td>
+                      <td className="mono"><b>{r.sims_id || "—"}</b></td>
                       <td>
                         <span
                           className={
                             "badge " + (r.active ? "green" : "neutral")
                           }
                         >
-                          {r.active ? "Active" : "Inactive"}
+                          {r.deleted_at ? "Deleted" : r.active ? "Active" : "Inactive"}
                         </span>
                       </td>
                       <td>
@@ -1387,24 +1560,27 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
                                 : "neutral")
                           }
                         >
-                          {r.sync_state || "Not requested"}
+                          {r.deleted_at ? "Delivery stopped" : r.sync_state || "Not requested"}
                         </span>
                       </td>
                       <td>
-                        <button
+                        {!r.deleted_at && <button
                           className="text-button"
                           onClick={() => setEnrolling(r)}
                         >
                           <Fingerprint size={15} />
                           Enroll fingerprint
-                        </button>
+                        </button>}
                       </td>
                       <td>
-                        <button
+                        {!r.deleted_at && <button
                           className="text-button"
                           onClick={() => onEdit(r.user_id)}
                         >
                           Edit <ChevronRight size={14} />
+                        </button>}
+                        <button className="text-button delete-action" onClick={() => setDeleting(r)}>
+                          {r.deleted_at ? 'Removal status' : 'Delete'}
                         </button>
                       </td>
                     </tr>
@@ -1435,12 +1611,12 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
           <Empty
             icon={Users}
             title={
-              Object.values(filters).some(Boolean)
+              Object.entries(filters).some(([k,v]) => k !== 'deleted' && Boolean(v)) || filters.deleted === 'true'
                 ? "No matching profiles"
                 : "Your campus directory starts here"
             }
             text={
-              Object.values(filters).some(Boolean)
+              Object.entries(filters).some(([k,v]) => k !== 'deleted' && Boolean(v)) || filters.deleted === 'true'
                 ? "Try another search or clear the filters."
                 : "Register your first student to connect their identity and attendance."
             }
@@ -1450,8 +1626,9 @@ function Directory({ overview, onEdit, onNew, revision, initialDepartment = '' }
         )}
       </section>
       {enrolling && (
-        <EnrollmentDialog user={enrolling} onClose={() => setEnrolling(null)} />
+        <EnrollmentDialog user={enrolling} devices={overview.devices} onClose={() => setEnrolling(null)} />
       )}
+      {deleting && <DeleteProfile user={deleting} onClose={() => setDeleting(null)} onDeleted={() => { setRefresh(v => v + 1); setPage(1); }} />}
     </>
   );
 }
@@ -1676,7 +1853,7 @@ function Reports({ overview }) {
                 <thead>
                   <tr>
                     <th>User</th>
-                    <th>Biometric ID</th>
+                    <th>Registration / Employee ID</th>
                     <th>Department</th>
                     {reportType === "presence" ? <><th>Date</th><th>Check-in</th><th>Check-out</th><th>Outside time</th></> : <><th>Date & time</th><th>Event / code</th><th>Device</th></>}
                   </tr>
@@ -1687,10 +1864,10 @@ function Reports({ overview }) {
                       <td>
                         <b>{r.name}</b>
                         <small>
-                          {r.roll_number || "No linked roll number"}
+                          {r.roll_number || "No linked registration / employee ID"}
                         </small>
                       </td>
-                      <td className="mono">{r.user_id}</td>
+                      <td className="mono">{r.roll_number || r.user_id}</td>
                       <td>{r.department || "Unassigned"}</td>
                       {reportType === "presence" ? <>
                         <td>{r.date}</td>
@@ -1700,7 +1877,7 @@ function Reports({ overview }) {
                       </> : <>
                         <td>{r.punch_time.replace("T", " ")}</td>
                         <td><span className="badge neutral">{r.event} · {r.status}</span></td>
-                        <td className="mono">{r.device_sn}</td>
+                        <td className="mono">{deviceLabel(overview.devices.find(d => d.serial === r.device_sn) || {device_sn:r.device_sn})}</td>
                       </>}
                     </tr>
                   ))}
@@ -1737,7 +1914,7 @@ function PollingStatus({ device }) {
   );
 }
 
-function EnrollmentDialog({ user, onClose }) {
+function EnrollmentDialog({ user, devices = [], onClose }) {
   const trackedRequest = useRef(null);
   const [resultPopup, setResultPopup] = useState(null);
   const [confirmReplace, setConfirmReplace] = useState(false);
@@ -1891,8 +2068,8 @@ function EnrollmentDialog({ user, onClose }) {
         <p className="eyebrow">FINGERPRINT ENROLLMENT</p>
         <h2 id="enrollment-title">{user.name}</h2>
         <p>
-          Biometric ID {user.user_id} &middot;{" "}
-          {assigned || user.device_sn || "No device assigned"}
+          {user.registration_number || user.roll_number || user.user_id} &middot;{" "}
+          {deviceLabel(devices.find(d => d.serial === (assigned || user.device_sn)) || {device_sn:assigned || user.device_sn})}
         </p>
         {!state && !connectionError && (
           <p>Checking registration and device status...</p>

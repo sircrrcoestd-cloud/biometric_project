@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import logging
+import re
 from cryptography.fernet import Fernet, InvalidToken
 
 
@@ -27,7 +28,7 @@ def wire_command(uid, finger, format_name, fields):
     template=base64.b64encode(base64.b64decode(fields['tmp'],validate=True)).decode()
     if format_name!='FP':
         raise ValueError('This device transfer supports FP templates only; BIODATA compatibility must be verified separately')
-    if not template or not uid.isdigit() or not 0<=finger<=9 or fields.get('valid','1')!='1':
+    if not template or not re.fullmatch(r'[A-Za-z0-9_-]{1,24}',uid) or not 0<=finger<=9 or fields.get('valid','1')!='1':
         raise ValueError('Invalid or unsupported template identity/type')
     return f'DATA UPDATE FINGERTMP PIN={uid}\tFID={finger}\tSize={len(template)}\tValid=1\tTMP={template}'
 
@@ -39,11 +40,13 @@ def prepare(c, serial):
     c.execute('SELECT serial FROM devices WHERE serial=%s FOR UPDATE',(serial,))
     c.fetchone()
     c.execute('UPDATE devices SET template_sync_checked_at=UTC_TIMESTAMP() WHERE serial=%s',(serial,))
-    c.execute('''SELECT f.*,u.name FROM fingerprint_templates f JOIN users u
+    c.execute('''SELECT f.*,u.name,u.device_pin FROM fingerprint_templates f JOIN users u
         ON u.user_id=f.user_id AND u.device_sn=f.device_sn
-        WHERE u.active=1 AND f.device_sn<>%s AND f.format_name='FP'
+        WHERE u.active=1 AND u.deleted_at IS NULL AND f.device_sn<>%s AND f.format_name='FP'
         AND f.template_index=0
         AND EXISTS(SELECT 1 FROM user_device_access a WHERE a.user_id=f.user_id AND a.device_sn=%s)
+        AND NOT EXISTS(SELECT 1 FROM device_commands m WHERE m.user_id=u.user_id
+          AND m.kind IN ('pin_profile','pin_template','pin_delete') AND m.state IN ('pending','sent','failed','held'))
         ORDER BY f.user_id,f.finger_id''',(serial,serial))
     templates=c.fetchall()
     pilot_users={s.strip() for s in os.getenv('TEMPLATE_SYNC_USER_IDS','').split(',') if s.strip()}
@@ -53,7 +56,7 @@ def prepare(c, serial):
             continue
         try:
             fields=json.loads(cipher().decrypt(bytes(template['encrypted_template'])))
-            command=wire_command(uid,finger,template['format_name'],fields)
+            command=wire_command(template.get('device_pin') or uid,finger,template['format_name'],fields)
         except (InvalidToken, ValueError, KeyError, TypeError):
             logging.getLogger(__name__).warning('Template cannot be delivered user_id=%s finger=%s destination=%s',uid,finger,serial)
             marker='invalid:'+hashlib.sha256(bytes(template['encrypted_template'])).hexdigest()
@@ -76,7 +79,8 @@ def prepare(c, serial):
         profile=c.fetchone()
         if not profile or profile['state']=='superseded':
             name=''.join(ch for ch in template['name'] if ord(ch)>=32)
-            c.execute("INSERT INTO device_commands(user_id,device_sn,command,kind) VALUES(%s,%s,%s,'userinfo')",(uid,serial,f'DATA UPDATE USERINFO PIN={uid}\tName={name}\tPri=0'))
+            pin=template.get('device_pin') or uid
+            c.execute("INSERT INTO device_commands(user_id,device_sn,command,kind) VALUES(%s,%s,%s,'userinfo')",(uid,serial,f'DATA UPDATE USERINFO PIN={pin}\tName={name}\tPri=0'))
         if profile and profile['state']=='failed':
             c.execute("INSERT INTO device_commands(user_id,device_sn,command,kind,finger_id,state,result) VALUES(%s,%s,%s,'template_sync',%s,'failed','registration_failed')",(uid,serial,digest+':'+cipher().encrypt(command.encode()).decode(),finger))
             continue
@@ -87,7 +91,7 @@ def prepare(c, serial):
 
 
 def deliver(row):
-    if row['kind']=='template_sync':
+    if row['kind'] in ('template_sync','pin_template'):
         return cipher().decrypt(row['command'].split(':',1)[1].encode()).decode()
     return row['command']
 

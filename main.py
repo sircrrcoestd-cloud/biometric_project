@@ -23,6 +23,7 @@ from database import database
 import enrollment
 import template_sync
 import student_registry
+import device_identity
 
 import logging
 
@@ -152,7 +153,7 @@ def logout(request:Request,response:Response):
 
 class Person(BaseModel):
 
-    user_id:str=Field(default='',pattern=r'^(|\d{1,9})$')
+    user_id:str=Field(default='',pattern=r'^(|[A-Za-z0-9_-]{1,24})$')
 
     registration_number:str|None=Field(default='',max_length=80)
 
@@ -171,6 +172,8 @@ class Person(BaseModel):
     sims_id:str|None=None
 
     mobile:str=Field(default='',pattern=r'^[+0-9 ()-]{0,20}$')
+    parent_mobile:str=Field(default='',pattern=r'^[+0-9 ()-]{0,20}$')
+    mother_mobile:str=Field(default='',pattern=r'^[+0-9 ()-]{0,20}$')
 
     email:str=Field(default='',max_length=254)
 
@@ -181,6 +184,7 @@ class Person(BaseModel):
     card_number:str=Field(default='',pattern=r'^\d{0,20}$')
 
     residence:Literal['day_scholar','boys_hostel','girls_hostel']='day_scholar'
+    room_number:str=Field(default='',max_length=30)
 
     active:bool=True
 
@@ -194,7 +198,7 @@ class Person(BaseModel):
 
     def clean(self):
 
-        for key in ['name','registration_number','roll_number','department','designation','email']:
+        for key in ['name','registration_number','roll_number','department','designation','email','room_number']:
 
             value=(getattr(self,key) or '').strip()
 
@@ -208,9 +212,11 @@ class Person(BaseModel):
 
             raise ValueError('Name, department and unique ID are required')
 
-        if self.person_type=='student' and (not self.registration_number or not self.roll_number):
-
-            raise ValueError('Student registration and roll numbers are required')
+        if self.person_type=='student':
+            if not self.registration_number:
+                raise ValueError('Student registration number is required')
+            # Preserve the existing report/storage field without asking twice.
+            self.roll_number=self.registration_number
 
         if self.person_type!='student' and not self.roll_number:
 
@@ -226,6 +232,12 @@ class Person(BaseModel):
         else:
             self.designation=''
 
+        if self.person_type=='student' and self.residence in ('boys_hostel','girls_hostel'):
+            if not self.room_number:
+                raise ValueError('Room number is required for hostel students')
+        else:
+            self.room_number=''
+
         if not re.fullmatch(r'[A-Za-z0-9_-]{4,36}',self.unique_id):
 
             raise ValueError('Unique ID must contain 4 to 36 letters or numbers')
@@ -234,7 +246,7 @@ class Person(BaseModel):
 
             raise ValueError('Enter a valid email address')
 
-        if self.user_id:self.user_id=str(int(self.user_id))
+        if self.person_type!='student' and self.user_id and self.user_id.isdigit():self.user_id=str(int(self.user_id))
 
         if self.user_id=='0':
 
@@ -310,7 +322,8 @@ def queue(c,data):
 
             return
 
-        command=f'DATA UPDATE USERINFO PIN={data.user_id}\tName={data.name}\tPri=0'
+        pin=device_identity.wire_pin(c,data.user_id)
+        command=f'DATA UPDATE USERINFO PIN={pin}\tName={data.name}\tPri=0'
 
         c.execute('INSERT INTO device_commands(user_id,device_sn,command) VALUES(%s,%s,%s)',(data.user_id,data.device_sn,command))
 
@@ -328,6 +341,11 @@ def create_person(data:Person):
 
         with database() as (_,c):
 
+            if data.person_type=='student':
+                if not re.fullmatch(r'[A-Za-z0-9_-]{1,24}',data.registration_number):
+                    raise HTTPException(400,'Device registration ID must contain 1–24 letters, numbers, hyphens or underscores')
+                data.user_id=data.registration_number
+                values['user_id']=data.user_id
             if not data.user_id:
                 for _ in range(100):
                     c.execute('INSERT INTO biometric_pin_sequence VALUES(NULL)')
@@ -342,6 +360,7 @@ def create_person(data:Person):
             c.execute('INSERT INTO users ('+','.join(values)+') VALUES ('+','.join(['%s']*len(values))+')',tuple(values.values()))
 
             record_id=c.lastrowid
+            device_identity.reserve(c,data.user_id,data.user_id)
 
             sims_id='SIMS'+str(record_id).zfill(6)
 
@@ -372,12 +391,13 @@ def update_person(user_id:str,data:Person):
 
         with database() as (_,c):
 
-            c.execute('SELECT user_id,sims_id,railway_student_id FROM users WHERE user_id=%s FOR UPDATE',(user_id,))
+            c.execute('SELECT user_id,sims_id,railway_student_id FROM users WHERE user_id=%s AND deleted_at IS NULL FOR UPDATE',(user_id,))
 
             previous=c.fetchone()
             if not previous:
 
                 raise HTTPException(404,'User not found')
+            device_identity.ensure_ready(c,user_id)
 
             source_id=data.railway_student_id or previous['railway_student_id']
             if previous['railway_student_id'] and source_id!=previous['railway_student_id']:
@@ -399,17 +419,19 @@ def update_person(user_id:str,data:Person):
 
 @app.get('/api/users/{user_id}',dependencies=[Depends(admin)])
 
-def person(user_id:str):
+def person(user_id:str,refresh_source:bool=False):
 
     with database() as (_,c):
 
-        c.execute('SELECT * FROM users WHERE user_id=%s',(user_id,))
+        c.execute('SELECT * FROM users WHERE user_id=%s AND deleted_at IS NULL',(user_id,))
 
         row=c.fetchone()
 
         if row:
             c.execute('SELECT device_sn FROM user_device_access WHERE user_id=%s ORDER BY device_sn',(user_id,))
             row['sync_devices']=[item['device_sn'] for item in c.fetchall()]
+            if refresh_source:
+                row=student_registry.refresh_profile(c,row)
 
     if not row:
 
@@ -423,13 +445,118 @@ def find_registry_student(q:str=Query(default='',max_length=120)):
     with database() as (_,c):
         return {'items':student_registry.lookup(c,q)}
 
+@app.get('/api/staff-registry',dependencies=[Depends(admin)])
+def find_registry_staff(q:str=Query(default='',max_length=120),person_type:Literal['teaching','non_teaching']='teaching'):
+    with database() as (_,c):
+        return {'items':student_registry.staff_lookup(c,q,person_type)}
+
+@app.get('/api/profile-lookup',dependencies=[Depends(admin)])
+def find_biometric_profile(q:str=Query(default='',min_length=3,max_length=120),person_type:Literal['student','teaching','non_teaching']='student'):
+    term=q.strip()
+    if len(term)<3:raise HTTPException(400,'Enter at least 3 characters')
+    with database() as (_,c):
+        c.execute('''SELECT user_id linked_user_id,sims_id linked_sims_id,name,registration_number,
+          roll_number,unique_id,department,person_type,deleted_at IS NOT NULL deleted
+          FROM users WHERE person_type=%s AND (registration_number=%s OR roll_number=%s
+          OR unique_id=%s OR sims_id=%s OR name LIKE %s) ORDER BY id DESC LIMIT 20''',
+          (person_type,term,term,term,term,'%'+term+'%'))
+        return {'items':c.fetchall()}
+
+@app.post('/api/users/{user_id}/retrieve',dependencies=[Depends(admin)])
+def retrieve_person(user_id:str):
+    with database() as (_,c):
+        c.execute('SELECT * FROM users WHERE user_id=%s FOR UPDATE',(user_id,))
+        user=c.fetchone()
+        if not user:raise HTTPException(404,'Linked biometric profile not found')
+        if user['deleted_at']:
+            c.execute("SELECT id FROM device_commands WHERE user_id=%s AND kind='user_delete' AND state<>'confirmed' LIMIT 1",(user_id,))
+            if c.fetchone():
+                raise HTTPException(409,'Device removal is still pending or failed. Open User directory → Deleted profiles → Removal status and complete removal before retrieving this profile.')
+            # Keep the identity/history. Never resurrect erased templates or old access grants.
+            c.execute('UPDATE users SET deleted_at=NULL,active=0,device_sn=NULL WHERE user_id=%s',(user_id,))
+        return {'user_id':user_id,'sims_id':user['sims_id'],'restored':bool(user['deleted_at'])}
+
+@app.get('/api/users/{user_id}/device-id',dependencies=[Depends(admin)])
+def device_id_status(user_id:str):
+    with database() as (_,c):return device_identity.status(c,user_id)
+
+@app.post('/api/users/{user_id}/device-id',dependencies=[Depends(admin)])
+def migrate_device_id(user_id:str):
+    with database() as (_,c):return device_identity.start(c,user_id)
+
+@app.post('/api/users/{user_id}/device-id/retry',dependencies=[Depends(admin)])
+def retry_device_id(user_id:str):
+    with database() as (_,c):
+        c.execute('SELECT user_id FROM users WHERE user_id=%s AND deleted_at IS NULL FOR UPDATE',(user_id,))
+        if not c.fetchone():raise HTTPException(404,'User not found')
+        c.execute("""UPDATE device_commands SET state='pending',result=NULL,sent_at=NULL WHERE user_id=%s
+          AND kind IN ('pin_profile','pin_template','pin_delete')
+          AND (state='failed' OR (state='sent' AND sent_at<UTC_TIMESTAMP()-INTERVAL 2 MINUTE))""",(user_id,))
+        return device_identity.status(c,user_id)
+
+
+def removal_status(c,user_id):
+    c.execute('SELECT deleted_at FROM users WHERE user_id=%s',(user_id,))
+    user=c.fetchone()
+    if not user or not user['deleted_at']:
+        raise HTTPException(404,'Deleted profile not found')
+    c.execute("""SELECT d.id,d.device_sn,v.nickname,d.state,d.result,d.sent_at,
+      TIMESTAMPDIFF(SECOND,v.last_poll_at,UTC_TIMESTAMP()) poll_age
+      FROM device_commands d LEFT JOIN devices v ON v.serial=d.device_sn
+      WHERE d.user_id=%s AND d.kind='user_delete' ORDER BY d.device_sn""",(user_id,))
+    devices=c.fetchall()
+    for row in devices:
+        if row['sent_at']:row['sent_at']=row['sent_at'].replace(tzinfo=timezone.utc)
+    return {'user_id':user_id,'devices':devices,'complete':all(d['state']=='confirmed' for d in devices),
+            'deleted_at':user['deleted_at'].replace(tzinfo=timezone.utc)}
+
+
+@app.delete('/api/users/{user_id}',dependencies=[Depends(admin)],status_code=202)
+def delete_person(user_id:str):
+    with database() as (_,c):
+        c.execute('SELECT user_id,device_sn,deleted_at FROM users WHERE user_id=%s FOR UPDATE',(user_id,))
+        user=c.fetchone()
+        if not user:raise HTTPException(404,'User not found')
+        if not user['deleted_at']:
+            # Include former destinations, not just currently selected machines.
+            c.execute('''SELECT device_sn FROM device_commands WHERE user_id=%s
+              UNION SELECT device_sn FROM fingerprint_templates WHERE user_id=%s
+              UNION SELECT device_sn FROM user_device_access WHERE user_id=%s
+              UNION SELECT device_sn FROM attendance_logs WHERE user_id=%s''',(user_id,)*4)
+            serials={r['device_sn'] for r in c.fetchall() if r['device_sn']}
+            if user['device_sn']:serials.add(user['device_sn'])
+            c.execute("UPDATE users SET deleted_at=UTC_TIMESTAMP(),active=0,photo=NULL WHERE user_id=%s",(user_id,))
+            c.execute("UPDATE device_commands SET state='superseded' WHERE user_id=%s AND state IN ('pending','sent','held')",(user_id,))
+            c.execute('DELETE FROM user_device_access WHERE user_id=%s',(user_id,))
+            c.execute('DELETE FROM fingerprint_templates WHERE user_id=%s',(user_id,))
+            # Erase encrypted copies in old delivery jobs as well as the template table.
+            c.execute("UPDATE device_commands SET command='removed',state='superseded',result='profile_deleted' WHERE user_id=%s AND kind IN ('template_sync','pin_template')",(user_id,))
+            for serial in sorted(serials):enrollment.queue_removal(c,user_id,serial)
+            logger.info('Profile deletion queued user_id=%s devices=%s',user_id,len(serials))
+        return removal_status(c,user_id)
+
+
+@app.get('/api/users/{user_id}/deletion',dependencies=[Depends(admin)])
+def deletion_status(user_id:str):
+    with database() as (_,c):return removal_status(c,user_id)
+
+
+@app.post('/api/users/{user_id}/deletion/retry',dependencies=[Depends(admin)])
+def retry_deletion(user_id:str):
+    with database() as (_,c):
+        c.execute('SELECT deleted_at FROM users WHERE user_id=%s FOR UPDATE',(user_id,))
+        user=c.fetchone()
+        if not user or not user['deleted_at']:raise HTTPException(404,'Deleted profile not found')
+        c.execute("UPDATE device_commands SET state='pending',result=NULL,sent_at=NULL WHERE user_id=%s AND kind='user_delete' AND state='failed'",(user_id,))
+        return removal_status(c,user_id)
+
 
 
 @app.get('/api/users',dependencies=[Depends(admin)])
 
-def people(q:str='',department:str='',residence:str='',person_type:str='',active:str='',page:int=1):
+def people(q:str='',department:str='',residence:str='',person_type:str='',active:str='',page:int=1,deleted:bool=False):
 
-    conditions,args=['1=1'],[]
+    conditions,args=['deleted_at IS NOT NULL' if deleted else 'deleted_at IS NULL'],[]
 
     if q:
 
@@ -453,7 +580,7 @@ def people(q:str='',department:str='',residence:str='',person_type:str='',active
 
         total=c.fetchone()['total']
 
-        c.execute('SELECT id,user_id,name,registration_number,roll_number,unique_id,sims_id,person_type,department,designation,residence,active,device_sn,(SELECT state FROM device_commands d WHERE d.user_id=users.user_id AND d.device_sn=users.device_sn AND d.kind="userinfo" ORDER BY d.id DESC LIMIT 1) sync_state FROM users WHERE '+where+' ORDER BY id DESC LIMIT 20 OFFSET %s',(*args,max(page-1,0)*20))
+        c.execute('SELECT id,user_id,name,registration_number,roll_number,unique_id,sims_id,person_type,department,designation,residence,active,device_sn,deleted_at,(SELECT state FROM device_commands d WHERE d.user_id=users.user_id AND d.device_sn=users.device_sn AND d.kind="userinfo" ORDER BY d.id DESC LIMIT 1) sync_state FROM users WHERE '+where+' ORDER BY id DESC LIMIT 20 OFFSET %s',(*args,max(page-1,0)*20))
 
         return {'items':c.fetchall(),'total':total}
 
@@ -465,15 +592,15 @@ def overview():
 
     with database() as (_,c):
 
-        c.execute("SELECT COUNT(*) total,COALESCE(SUM(person_type='student'),0) students,COALESCE(SUM(residence IN ('boys_hostel','girls_hostel')),0) hostel,COALESCE(SUM(active=1),0) active FROM users")
+        c.execute("SELECT COUNT(*) total,COALESCE(SUM(person_type='student'),0) students,COALESCE(SUM(residence IN ('boys_hostel','girls_hostel')),0) hostel,COALESCE(SUM(active=1),0) active FROM users WHERE deleted_at IS NULL")
 
         stats=c.fetchone()
 
-        c.execute("SELECT department,COUNT(*) total FROM users WHERE department IS NOT NULL AND department<>'' GROUP BY department ORDER BY department")
+        c.execute("SELECT department,COUNT(*) total FROM users WHERE deleted_at IS NULL AND department IS NOT NULL AND department<>'' GROUP BY department ORDER BY department")
 
         departments=c.fetchall()
 
-        c.execute('SELECT serial,last_seen,last_poll_at,attendance_mode,TIMESTAMPDIFF(SECOND,last_poll_at,UTC_TIMESTAMP()) poll_age FROM devices ORDER BY last_seen DESC')
+        c.execute('SELECT serial,nickname,last_seen,last_poll_at,attendance_mode,TIMESTAMPDIFF(SECOND,last_poll_at,UTC_TIMESTAMP()) poll_age FROM devices ORDER BY last_seen DESC')
 
         devices=c.fetchall()
 
@@ -753,7 +880,7 @@ async def receive(request:Request,SN:str='',table:str=''):
 
                     raise HTTPException(400,'Invalid attendance timestamp or event code')
 
-                uid=parts[0].strip()
+                uid=device_identity.resolve(c,parts[0].strip())
 
                 c.execute('SELECT id FROM attendance_logs WHERE user_id=%s AND punch_time=%s AND device_sn=%s AND status=%s AND verify_mode=%s LIMIT 1',(uid,stamp,SN,status,mode))
 
@@ -767,6 +894,14 @@ async def receive(request:Request,SN:str='',table:str=''):
                 fields=dict(item.split('=',1) for item in line.removeprefix('USER ').split('\t') if '=' in item)
 
                 if fields.get('PIN'):
+
+                    fields['PIN']=device_identity.resolve(c,fields['PIN'])
+
+                    c.execute('SELECT deleted_at FROM users WHERE user_id=%s FOR UPDATE',(fields['PIN'],))
+                    existing=c.fetchone()
+                    if existing and existing['deleted_at']:
+                        enrollment.queue_removal(c,fields['PIN'],SN)
+                        continue
 
                     c.execute('INSERT IGNORE INTO users(user_id,name,role,card_number,unique_id,device_sn) VALUES(%s,%s,%s,%s,%s,%s)',(fields['PIN'],fields.get('Name',''),fields.get('Pri','0'),fields.get('Card',''),str(uuid.uuid4()),SN))
 
@@ -785,6 +920,7 @@ def commands(SN:str=''):
         c.execute("UPDATE devices SET last_poll_at=UTC_TIMESTAMP() WHERE serial=%s",(SN,))
 
         enrollment.expire(c,SN)
+        device_identity.advance(c,SN)
         template_sync.prepare(c,SN)
 
         # A scan must never be delivered in the same poll as an unconfirmed profile.
@@ -793,7 +929,21 @@ def commands(SN:str=''):
 
                      WHERE d.device_sn=%s AND (d.state='pending' OR
 
-                     (d.state='sent' AND d.kind='userinfo' AND d.sent_at<UTC_TIMESTAMP()-INTERVAL 60 SECOND))
+                     (d.state='sent' AND d.kind IN ('userinfo','user_delete','pin_profile','pin_delete') AND d.sent_at<UTC_TIMESTAMP()-INTERVAL 60 SECOND))
+
+                     AND (d.kind='user_delete' OR EXISTS(SELECT 1 FROM users live
+                       WHERE live.user_id=d.user_id AND live.deleted_at IS NULL))
+
+                     AND (d.kind IN ('user_delete','pin_profile','pin_template','pin_delete') OR NOT EXISTS(
+                       SELECT 1 FROM device_commands migration WHERE migration.user_id=d.user_id
+                       AND migration.kind IN ('pin_profile','pin_template','pin_delete') AND migration.state IN ('pending','sent','failed','held')))
+
+                     AND (d.kind<>'pin_template' OR (SELECT p.state FROM device_commands p
+                       WHERE p.user_id=d.user_id AND p.device_sn=d.device_sn AND p.kind='pin_profile'
+                       ORDER BY p.id DESC LIMIT 1)='confirmed')
+                     AND (d.kind<>'pin_delete' OR NOT EXISTS(SELECT 1 FROM device_commands p
+                       WHERE p.user_id=d.user_id AND p.device_sn=d.device_sn AND p.kind IN ('pin_profile','pin_template')
+                       AND p.state NOT IN ('confirmed','superseded')))
 
                      AND (d.kind<>'enroll' OR (d.expires_at>=UTC_TIMESTAMP() AND
 
@@ -809,11 +959,17 @@ def commands(SN:str=''):
                      AND (d.kind<>'userinfo' OR EXISTS(SELECT 1 FROM users u WHERE u.user_id=d.user_id
                        AND (u.device_sn=d.device_sn OR EXISTS(SELECT 1 FROM user_device_access a
                          WHERE a.user_id=d.user_id AND a.device_sn=d.device_sn))))
-                     ORDER BY d.id LIMIT 20 FOR UPDATE""",(SN,))
+                     ORDER BY (d.kind='user_delete') DESC,d.id LIMIT 20 FOR UPDATE""",(SN,))
 
         rows=c.fetchall()
 
         for row in rows:
+            if row['kind']=='pin_template':
+                c.execute('SELECT device_sn FROM users WHERE user_id=%s',(row['user_id'],))
+                source=c.fetchone()
+                if source and source['device_sn']!=SN and not template_sync.authorized(c,SN):
+                    row['withheld']=True
+                    continue
             if row['kind']=='template_sync' and not template_sync.authorized(c,SN):
                 row['withheld']=True
                 continue
@@ -856,6 +1012,7 @@ async def acknowledgement(request:Request,SN:str=''):
                     c.execute("UPDATE device_commands SET state=%s,result=%s WHERE id=%s",('confirmed' if result=='0' else 'failed',result[:100],command['id']))
 
                     enrollment.acknowledged(c,command,result)
+                    device_identity.acknowledged(c,command,result)
 
                     logger.info("Device command acknowledged serial=%s command_id=%s kind=%s result=%s",SN,command['id'],command['kind'],result)
 
@@ -1011,11 +1168,23 @@ def template_sync_status(user_id:str):
 class DeviceCreate(BaseModel):
     serial:str=Field(min_length=1,max_length=50,pattern=r'^[a-zA-Z0-9_-]+$')
     mode:Literal['device_status','checkin','checkout']='device_status'
+    nickname:str=Field(default='',max_length=80,pattern=r'^[^\x00-\x1f\x7f]*$')
+
+class DeviceName(BaseModel):
+    nickname:str=Field(max_length=80,pattern=r'^[^\x00-\x1f\x7f]*$')
+
+@app.put('/api/devices/{serial}/name',dependencies=[Depends(admin)])
+def rename_device(serial:str,data:DeviceName):
+    with database() as (_,c):
+        c.execute('SELECT serial FROM devices WHERE serial=%s FOR UPDATE',(serial,))
+        if not c.fetchone():raise HTTPException(404,'Device not found')
+        c.execute('UPDATE devices SET nickname=%s WHERE serial=%s',(data.nickname.strip(),serial))
+    return {'serial':serial,'nickname':data.nickname.strip()}
 
 @app.post('/api/devices',dependencies=[Depends(admin)],status_code=201)
 def add_device(data:DeviceCreate):
     with database() as (_,c):
-        c.execute('INSERT INTO devices(serial,attendance_mode) VALUES(%s,%s) ON DUPLICATE KEY UPDATE attendance_mode=VALUES(attendance_mode)',(data.serial,data.mode))
+        c.execute("INSERT INTO devices(serial,attendance_mode,nickname) VALUES(%s,%s,%s) ON DUPLICATE KEY UPDATE attendance_mode=VALUES(attendance_mode),nickname=IF(VALUES(nickname)<>'',VALUES(nickname),nickname)",(data.serial,data.mode,data.nickname.strip()))
     return {'serial':data.serial,'mode':data.mode}
 
 @app.put('/api/devices/{serial}/mode',dependencies=[Depends(admin)])

@@ -6,8 +6,28 @@ import re
 from datetime import datetime,timezone
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
+import device_identity
 
 ERRORS={'registration_failed':'Device rejected the profile. Check registration before retrying.','-1002':'Remote enrollment is not supported by this device.','-1003':'Device enrollment timed out.','-1005':'Device is busy.','2':'This finger slot is already enrolled.','4':'Fingerprint capture failed. Please retry.','5':'This fingerprint already exists on the device.','6':'Enrollment was cancelled on the device.','7':'Device is busy.','-10':'The user is not registered on this device.'}
+
+def queue_removal(c,uid,sn):
+    """Single-user removal only. Call while holding the user's row lock."""
+    c.execute('SELECT pin FROM device_pin_aliases WHERE user_id=%s',(uid,))
+    pins={r['pin'] for r in c.fetchall()} | {uid,device_identity.wire_pin(c,uid)}
+    for pin in sorted(pins):
+        _queue_pin_removal(c,uid,sn,pin)
+
+def _queue_pin_removal(c,uid,sn,pin):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,50}',pin):
+        raise HTTPException(400,'This device ID needs manual review before removal')
+    command=f'DATA DELETE USERINFO PIN={pin}'
+    c.execute("SELECT id,state FROM device_commands WHERE user_id=%s AND device_sn=%s AND kind='user_delete' AND command=%s ORDER BY id DESC LIMIT 1 FOR UPDATE",(uid,sn,command))
+    previous=c.fetchone()
+    if not previous:
+        c.execute("INSERT INTO device_commands(user_id,device_sn,command,kind) VALUES(%s,%s,%s,'user_delete')",(uid,sn,command))
+    elif previous['state']=='confirmed':
+        # A later upload shows that this device still has the deleted identity.
+        c.execute("UPDATE device_commands SET state='pending',result=NULL,sent_at=NULL WHERE id=%s",(previous['id'],))
 
 def expire(c,sn=None):
     c.execute("""UPDATE device_commands SET state='expired' WHERE device_sn=%s
@@ -16,8 +36,9 @@ def expire(c,sn=None):
 def start(c,uid,finger,replace=False):
     c.execute('SELECT * FROM users WHERE user_id=%s FOR UPDATE',(uid,))
     user=c.fetchone()
-    if not user:
+    if not user or user.get('deleted_at'):
         raise HTTPException(404,'User not found')
+    device_identity.ensure_ready(c,uid)
     if not user['active']:
         raise HTTPException(400,'Activate the profile before enrolling a fingerprint')
     sn=user['device_sn']
@@ -42,7 +63,8 @@ def start(c,uid,finger,replace=False):
         Fernet(os.environ['BIOMETRIC_ENCRYPTION_KEY'].encode())
     except (KeyError,ValueError):
         raise HTTPException(503,'Biometric template encryption is not configured')
-    command=f'ENROLL_FP PIN={uid}\tFID={finger}\tRETRY=3\tOVERWRITE={int(replace)}'
+    pin=user.get('device_pin') or uid
+    command=f'ENROLL_FP PIN={pin}\tFID={finger}\tRETRY=3\tOVERWRITE={int(replace)}'
     c.execute("INSERT INTO device_commands(user_id,device_sn,command,kind,finger_id,expires_at) VALUES(%s,%s,%s,'enroll',%s,UTC_TIMESTAMP()+INTERVAL 3 MINUTE)",(uid,sn,command,finger))
     return {'id':c.lastrowid,'state':'pending','device_sn':sn,'finger_id':finger}
 
@@ -95,15 +117,21 @@ def receive_template(c,sn,line,table):
         fid=int(fields.get('no') if is_bio else fields['fid'])
         index=int(fields.get('index','0'))
         raw=base64.b64decode(fields['tmp'],validate=True)
-        if not re.fullmatch(r'\d{1,9}',uid) or not 0<=fid<=9 or not 0<=index<=100 or not 1<=len(raw)<=65536:
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,24}',uid) or not 0<=fid<=9 or not 0<=index<=100 or not 1<=len(raw)<=65536:
             raise ValueError()
         if fields.get('valid','1') not in ('1','3'):
             return True
     except (KeyError,TypeError,ValueError):
         raise HTTPException(400,'Invalid fingerprint template record')
-    c.execute('SELECT user_id FROM users WHERE user_id=%s',(uid,))
-    if not c.fetchone():
+    uid=device_identity.resolve(c,uid)
+    c.execute('SELECT user_id,deleted_at FROM users WHERE user_id=%s FOR UPDATE',(uid,))
+    user=c.fetchone()
+    if not user:
         raise HTTPException(409,'Register the user before uploading a fingerprint template')
+    if user['deleted_at']:
+        # A delayed device upload must not restore a deleted fingerprint.
+        queue_removal(c,uid,sn)
+        return True
     try:
         cipher=Fernet(os.environ['BIOMETRIC_ENCRYPTION_KEY'].encode())
     except (KeyError,ValueError):
@@ -119,7 +147,8 @@ def receive_template(c,sn,line,table):
     return True
 
 def request_template(c,uid,finger):
-    c.execute('SELECT device_sn FROM users WHERE user_id=%s FOR UPDATE',(uid,))
+    device_identity.ensure_ready(c,uid)
+    c.execute('SELECT device_sn FROM users WHERE user_id=%s AND deleted_at IS NULL FOR UPDATE',(uid,))
     user=c.fetchone()
     if not user or not user['device_sn']:
         raise HTTPException(400,'The user has no biometric device assigned')
@@ -135,7 +164,7 @@ def request_template(c,uid,finger):
     existing=c.fetchone()
     if existing:
         return {'id':existing['id'],'state':existing['state'],'device_sn':sn,'finger_id':finger}
-    command=f"DATA QUERY FINGERTMP PIN={uid}\tFingerID={finger}"
+    command=f"DATA QUERY FINGERTMP PIN={device_identity.wire_pin(c,uid)}\tFingerID={finger}"
     c.execute("INSERT INTO device_commands(user_id,device_sn,command,kind,finger_id) VALUES(%s,%s,%s,'template_query',%s)",(uid,sn,command,finger))
     return {'id':c.lastrowid,'state':'pending','device_sn':sn,'finger_id':finger}
 
@@ -145,6 +174,6 @@ def acknowledged(c,row,result):
                      WHERE kind IN ('enroll','template_sync') AND user_id=%s AND device_sn=%s AND state='pending'""",(row['user_id'],row['device_sn']))
     if row['kind']=='enroll' and result=='0':
         # Query only this person's selected finger if the device does not push it automatically.
-        command=f"DATA QUERY FINGERTMP PIN={row['user_id']}\tFingerID={row['finger_id']}"
+        command=f"DATA QUERY FINGERTMP PIN={device_identity.wire_pin(c,row['user_id'])}\tFingerID={row['finger_id']}"
         c.execute("INSERT INTO device_commands(user_id,device_sn,command,kind,finger_id) VALUES(%s,%s,%s,'template_query',%s)",(row['user_id'],row['device_sn'],command,row['finger_id']))
 

@@ -7,6 +7,10 @@ import template_sync
 
 
 class TemplateWireTests(unittest.TestCase):
+    def test_registration_id_supported_and_command_injection_rejected(self):
+        self.assertIn('PIN=23B81A4626',template_sync.wire_command('23B81A4626',0,'FP',{'tmp':'YQ=='}))
+        with self.assertRaises(ValueError):
+            template_sync.wire_command('123\tPri=14',0,'FP',{'tmp':'YQ=='})
     def test_progress_distinguishes_old_receiver_from_delivery(self):
         counts={'pending':0,'sent':0,'confirmed':0,'failed':0}
         self.assertEqual(template_sync.progress(True,12,counts,5,None)[0],'receiver_update_required')

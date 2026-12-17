@@ -2,11 +2,21 @@
 
 ## Navigation and student registry
 
+New student profiles always use the registration number as the device user ID (1–24 letters, digits, hyphens or underscores), even if an older client submits a generated numeric PIN. Enrollment, template receipt and delivery accept these IDs. Physical firmware must support alphanumeric PINs; test on each device before bulk registration. Staff continue to receive numeric device PINs. The UI uses registration/employee numbers as the primary visible identity.
+
+For older student profiles, deploy the updated receiver first, then use **Edit user → Biometric identity → Use registration number on devices**. Save the current registration number and device choices beforehand. `users.device_pin` holds the new physical ID while the internal user key and SIMS ID remain stable. `device_pin_aliases` maps both old and new incoming PINs to the same attendance identity, including buffered punches. The receiver first installs and waits for acknowledgement of the new profile and every saved FP template on each selected/enrollment device; only then does that device receive a command to remove the old ID. A rejection leaves the old ID on that device and remains visible in migration details. Templates must already be saved on the server; unsupported or unreadable templates block migration. Former, unselected devices are not granted new access.
+
+During migration, normal enrollment/editing/synchronization for that profile is held until migration commands finish. Retry handles failed commands and acknowledgements missing for over two minutes. Profile/deletion commands also retry on subsequent polls after 60 seconds. Test a physical scan after all acknowledgements. Deleting a migrated user removes both old and new device IDs and erases saved template payloads. No real IDs are migrated merely by applying the schema or deploying the code.
+
+Student lookup also imports `father_mobile` (falling back to `guardian_mobile`) into `parent_mobile`, and `mother_mobile` into `mother_mobile`. These editable contact fields are saved in biometric users; Railway's original contact fields are not overwritten.
+
+**Retrieve** and **Refresh student details** load current student-table values into the edit form, including registration number, course, parent/guardian and mother mobile. Existing profiles are matched by source-row ID or SIMS ID; legacy registration-number matching also requires the same unique ID. Conflicting source links are rejected. The preview preserves the device user ID, SIMS ID, residence/room and device assignments, and only **Save changes** writes the refreshed fields to the biometric profile. Student searches also accept SIMS IDs.
+
 Sidebar pages now use shareable hash URLs (`/#/devices`, `/#/users?department=...`, and `/#/register?user=...`). Refresh and browser Back/Forward retain the page, and department cards open an automatically filtered directory. Directory filter values and page number are retained in the URL on refresh. Unsaved registration form input is not stored across refreshes.
 
 Student registration includes **Find a student in Railway**. Search by exact registration number or unique ID, or part of a name, choose the student, review the imported fields, and save. The existing MySQL connection must have access to both schemas on the same server. The additive migration creates `railway.students.SIMS_Id` with a unique index and `users.railway_student_id`. The biometric profile and source student's SIMS link are committed in one transaction; failures roll back both. Existing linked students cannot be registered a second time or silently relinked. Staff and manual student registration remain available without a source link.
 
-Only registration-relevant fields are read. Gender and department codes are normalized, and `COLLEGE_BUS` maps to day scholar. Administrators review missing or invalid contact details before saving. Source student demographics remain unchanged; only `SIMS_Id` is written back, while the reviewed profile fields are stored in biometric users. Existing records are not bulk-linked automatically. Both tables must use InnoDB for transaction safety.
+Only registration-relevant fields are read. Gender is normalized and department comes directly from `railway.students.course`, not `dept_code`. `COLLEGE_BUS` maps to day scholar. Student forms ask for one registration number; the existing roll-number storage/report field mirrors it for compatibility. Staff still enter Employee ID. Boys-hostel and girls-hostel students must enter a room number, stored in biometric users; day scholars and staff have no room number. Administrators review missing or invalid contact details before saving. Source student demographics remain unchanged; only `SIMS_Id` is written back, while the reviewed profile fields are stored in biometric users. Existing records are not bulk-linked automatically. Both tables must use InnoDB for transaction safety.
 
 Device synchronization now has compact delivery totals and expandable user/finger details. Report shortcuts group the existing daily, monthly, and transaction views using the supplied legacy software as a reference. Legacy attendance thresholds, leave rules, and unrelated modules are not adopted as college policy.
 
@@ -125,6 +135,22 @@ Remote-enrollment tests use synthetic template bytes inside a rolled-back transa
 Protocol reference
 https://studylib.net/doc/27718586/ilide.info-attendance-push-communication-protocol-2020032...
 
+
+## Deleting a registered user
+
+Registration now searches existing biometric profiles as well as college student/staff records. **Retrieve** opens a linked profile with its original SIMS ID. For deleted profiles, retrieval waits until every queued device removal is acknowledged, then restores the profile as inactive without restoring fingerprints or access grants. Activate it, choose enrollment/destination devices and enroll again. The original attendance and source-student link remain intact; do not clear the source SIMS ID to bypass a pending removal.
+
+Both teaching and non-teaching registration can look up `railway.staff` by `staff_id` or name. This source currently has no course, unique ID, designation or staff-type column: the admin selects/reviews those fields. Student departments come from `railway.students.course`. The interface uses college-record labels rather than the database name. Designations include the main college roles and **Other**, which requires a custom role.
+
+Device cards provide **Edit name**. Nicknames are optional and saved independently of the device serial, so automatic device check-ins preserve them. The nickname and serial are shown together in registration device choices, enrollment, deletion status and online reports.
+
+In User directory, choose **Delete** and confirm the named profile. The profile is archived immediately (`users.deleted_at`, inactive) and removed from the current directory. Server fingerprint templates and encrypted template copies in delivery commands are erased; queued enrollment and delivery jobs are cancelled. Attendance history and the linked Railway student/SIMS identity remain for reporting. The device ID stays reserved so an offline scanner cannot attach old punches to a different person.
+
+The receiver queues `DATA DELETE USERINFO PIN=<user ID>` for the enrollment device and every known former/current destination, including devices recorded in template, command or attendance history. This targets one user and their associated device biometrics, never all users on a machine. Removal does not require fingerprint-delivery authorization. Offline devices retain their local data until they reconnect. Sent removal commands without an acknowledgement are retried after 60 seconds; rejected commands require **Retry failed removals**.
+
+Use the **Deleted profiles** directory filter and **Removal status** to see each machine's pending, sent, failed or acknowledged result. An acknowledgement is the machine's report of removal; verify physically that the fingerprint is rejected. Delayed profile/template uploads cannot reactivate the archived identity. These safeguards require the updated receiver on the server the machines actually contact. Restart local `npm run dev` after updating, or build and run `python deploy_receiver.py` for the VPS.
+
+Protocol reference: [ZKTeco PUSH SDK, section 7.6 Delete User](https://www.scribd.com/document/695654989/PUSH-SDK-User-Manual3-2-0-release).
 
 ## When the device display does not change
 

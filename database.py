@@ -44,6 +44,11 @@ def migrate():
     with database() as (_,c):
         c.execute('SHOW COLUMNS FROM users')
         existing={r['Field'] for r in c.fetchall()}
+        additions['room_number']="VARCHAR(30) NOT NULL DEFAULT ''"
+        additions['parent_mobile']="VARCHAR(20) NOT NULL DEFAULT ''"
+        additions['mother_mobile']="VARCHAR(20) NOT NULL DEFAULT ''"
+        additions['deleted_at']='DATETIME NULL'
+        additions['device_pin']='VARCHAR(50) NULL'
         for field,definition in additions.items():
             if field not in existing:
                 c.execute(f'ALTER TABLE users ADD COLUMN {field} {definition}')
@@ -59,6 +64,9 @@ def migrate():
                 c.execute(f'ALTER TABLE users ADD UNIQUE INDEX uq_{field} ({field})')
         c.execute("UPDATE users SET sims_id=CONCAT('SIMS',LPAD(id,6,'0')) WHERE sims_id IS NULL")
         c.execute("""CREATE TABLE IF NOT EXISTS devices(serial VARCHAR(50) PRIMARY KEY,last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+        c.execute("SHOW COLUMNS FROM devices LIKE 'nickname'")
+        if not c.fetchone():
+            c.execute("ALTER TABLE devices ADD COLUMN nickname VARCHAR(80) NOT NULL DEFAULT ''")
         c.execute("""CREATE TABLE IF NOT EXISTS device_commands(id INT AUTO_INCREMENT PRIMARY KEY,user_id VARCHAR(50) NOT NULL,device_sn VARCHAR(50) NOT NULL,command TEXT NOT NULL,state VARCHAR(20) DEFAULT 'pending',result VARCHAR(100),created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,sent_at TIMESTAMP NULL,INDEX device_pending(device_sn,state))""")
         c.execute("INSERT IGNORE INTO devices(serial,last_seen) SELECT device_sn,MAX(created_at) FROM attendance_logs WHERE device_sn IS NOT NULL AND device_sn<>'' GROUP BY device_sn")
         c.execute("SHOW COLUMNS FROM devices LIKE 'attendance_mode'")
@@ -90,6 +98,8 @@ def migrate():
         c.execute('''CREATE TABLE IF NOT EXISTS user_device_access (
             user_id VARCHAR(50) NOT NULL,device_sn VARCHAR(50) NOT NULL,
             PRIMARY KEY(user_id,device_sn))''')
+        c.execute('''CREATE TABLE IF NOT EXISTS device_pin_aliases (
+            pin VARCHAR(50) PRIMARY KEY,user_id VARCHAR(50) NOT NULL,INDEX alias_user(user_id))''')
         c.execute('CREATE TABLE IF NOT EXISTS login_attempts(address VARCHAR(100) PRIMARY KEY,failures INT DEFAULT 0,started_at DATETIME NOT NULL)')
         c.execute('''CREATE TABLE IF NOT EXISTS biometric_pin_sequence (
             id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=100000000''')
